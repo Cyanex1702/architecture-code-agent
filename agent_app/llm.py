@@ -1,0 +1,338 @@
+"""Official DeepSeek API adapter, message serialization, and bounded retries."""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Callable
+from typing import Any, Protocol
+
+import httpx
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
+
+from .budget import Budget
+from .context import assistant_message_from_turn, tool_message_from_result
+from .errors import Cancelled, ProviderError, check_cancel
+from .models import (
+    Cancel,
+    Emit,
+    Json,
+    Messages,
+    ModelTurn,
+    Phase,
+    RunEvent,
+    Settings,
+    ToolCall,
+    ToolResult,
+    Usage,
+    utc_now_iso,
+)
+
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+MAX_RETRY_ATTEMPTS = 3
+MAX_RETRY_AFTER_SECONDS = 30.0
+_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_ACCEPTED_FINISH_REASONS = frozenset({"stop", "tool_calls"})
+
+
+class ModelClient(Protocol):
+    """Protocol implemented by DeepSeekClient and offline test fakes."""
+
+    def complete(
+        self,
+        messages: Messages,
+        tools: list[Json],
+        max_tokens: int,
+        cancel: Cancel,
+    ) -> ModelTurn: ...
+
+
+def assistant_message(turn: ModelTurn, *, thinking: bool = False) -> Json:
+    """Serialize a ModelTurn into an assistant chat message."""
+    return assistant_message_from_turn(turn, thinking=thinking)
+
+
+def tool_message(call: ToolCall, result: ToolResult) -> Json:
+    """Serialize a ToolCall + ToolResult into a tool chat message."""
+    return tool_message_from_result(call, result)
+
+
+def _build_openai_client(key: str) -> OpenAI:
+    return OpenAI(
+        api_key=key,
+        base_url=DEEPSEEK_BASE_URL,
+        max_retries=0,
+        timeout=httpx.Timeout(60.0, connect=10.0, write=15.0, pool=10.0),
+    )
+
+
+def _extract_usage(raw_usage: Any) -> Usage | None:
+    if raw_usage is None:
+        return None
+    if isinstance(raw_usage, dict):
+        inp = raw_usage.get("prompt_tokens")
+        out = raw_usage.get("completion_tokens")
+        details = raw_usage.get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    else:
+        inp = getattr(raw_usage, "prompt_tokens", None)
+        out = getattr(raw_usage, "completion_tokens", None)
+        details = getattr(raw_usage, "prompt_tokens_details", None)
+        cached = getattr(details, "cached_tokens", None) if details is not None else None
+    if inp is None or out is None:
+        return None
+    return Usage(
+        input_tokens=int(inp),
+        output_tokens=int(out),
+        cached_input_tokens=int(cached) if cached is not None else None,
+    )
+
+
+def _parse_response(response: Any) -> ModelTurn:
+    choices = getattr(response, "choices", None)
+    if not choices:
+        raise ProviderError("PROVIDER_PROTOCOL", "Model response contained no choices.")
+    choice = choices[0]
+    finish_reason = getattr(choice, "finish_reason", None) or ""
+    if finish_reason == "length":
+        raise ProviderError(
+            "PROVIDER_LENGTH",
+            "Model output was truncated (finish_reason=length).",
+            retryable=False,
+        )
+    if finish_reason not in _ACCEPTED_FINISH_REASONS:
+        raise ProviderError(
+            "PROVIDER_PROTOCOL",
+            f"Unsupported model finish_reason: {finish_reason!r}",
+            retryable=False,
+        )
+
+    message = getattr(choice, "message", None)
+    if message is None:
+        raise ProviderError("PROVIDER_PROTOCOL", "Model choice contained no message.")
+
+    content = getattr(message, "content", None)
+    raw_calls = getattr(message, "tool_calls", None) or []
+    calls: list[ToolCall] = []
+    for tc in raw_calls:
+        tc_id = getattr(tc, "id", None)
+        fn = getattr(tc, "function", None)
+        fn_name = getattr(fn, "name", None) if fn is not None else None
+        fn_args = getattr(fn, "arguments", None) if fn is not None else None
+        if not tc_id or not fn_name or not isinstance(fn_args, str):
+            raise ProviderError(
+                "PROVIDER_PROTOCOL",
+                "Model returned malformed tool call entry.",
+                retryable=False,
+            )
+        calls.append(ToolCall(id=str(tc_id), name=str(fn_name), arguments=fn_args))
+
+    if finish_reason == "tool_calls" and not calls:
+        raise ProviderError(
+            "PROVIDER_PROTOCOL",
+            "finish_reason='tool_calls' returned with empty tool_calls list.",
+            retryable=False,
+        )
+
+    usage = _extract_usage(getattr(response, "usage", None))
+    # Never expose or log reasoning_content in non-thinking mode
+    return ModelTurn(
+        content=content,
+        calls=calls,
+        finish_reason=finish_reason,
+        usage=usage,
+        reasoning_content=None,
+    )
+
+
+def _parse_retry_after(exc: APIStatusError) -> float | None:
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None) if resp is not None else None
+    if not headers:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+        if val >= 0:
+            return min(val, MAX_RETRY_AFTER_SECONDS)
+    except ValueError:
+        return None
+    return None
+
+
+def _map_status_error(exc: APIStatusError) -> ProviderError:
+    status = getattr(exc, "status_code", 0)
+    msg = str(exc)
+    low = msg.lower()
+    if status in (401, 403):
+        return ProviderError("AUTH_FAILED", "DeepSeek API authentication failed (401/403).")
+    if status == 402:
+        return ProviderError("BALANCE_LOW", "DeepSeek account balance is insufficient (402).")
+    if status == 404:
+        return ProviderError("MODEL_UNAVAILABLE", "Requested DeepSeek model or endpoint not found.")
+    if status == 400 and any(
+        kw in low for kw in ("context_length", "maximum context", "too many tokens")
+    ):
+        return ProviderError("CONTEXT_LIMIT", "Provider rejected request for context length (400).")
+    if status in (400, 422):
+        return ProviderError("PROVIDER_PROTOCOL", f"Provider rejected request ({status}).")
+    if status == 429:
+        return ProviderError("RATE_LIMIT", "DeepSeek rate limit exceeded (429).", retryable=True)
+    return ProviderError(
+        "PROVIDER_UNAVAILABLE",
+        f"DeepSeek transient server error ({status}).",
+        retryable=status in _TRANSIENT_STATUS_CODES,
+    )
+
+
+class DeepSeekClient:
+    """Official DeepSeek OpenAI-compatible client with budget reservations and bounded retries."""
+
+    def __init__(
+        self,
+        key: str,
+        settings: Settings,
+        budget: Budget,
+        emit: Emit,
+        *,
+        client_factory: Callable[[str], Any] | None = None,
+        rng: Callable[[], float] = random.random,
+    ) -> None:
+        self._settings = settings
+        self._budget = budget
+        self._emit = emit
+        self._rng = rng
+        self._client = (client_factory or _build_openai_client)(key)
+
+    def close(self) -> None:
+        close_fn = getattr(self._client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
+    def complete(
+        self,
+        messages: Messages,
+        tools: list[Json],
+        max_tokens: int,
+        cancel: Cancel,
+    ) -> ModelTurn:
+        check_cancel(cancel)
+        input_est = self._budget.estimate_tokens(messages, tools)
+
+        last_err: ProviderError | None = None
+        for attempt in range(1, MAX_RETRY_ATTEMPTS + 1):
+            check_cancel(cancel)
+            reservation = self._budget.reserve(input_est, max_tokens)
+            kwargs: dict[str, Any] = {
+                "model": self._settings.model,
+                "messages": messages,
+                "max_tokens": reservation.output_tokens,
+                "stream": False,
+                "extra_body": {"thinking": {"type": "disabled"}},
+            }
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto"
+
+            try:
+                response = self._client.chat.completions.create(**kwargs)
+            except APITimeoutError as exc:
+                self._budget.settle(reservation, None)
+                last_err = ProviderError(
+                    "NETWORK_TIMEOUT",
+                    "DeepSeek request timed out.",
+                    retryable=True,
+                )
+                if attempt >= MAX_RETRY_ATTEMPTS:
+                    raise last_err from exc
+                self._sleep_backoff(attempt, None, cancel)
+                continue
+            except APIConnectionError as exc:
+                self._budget.settle(reservation, None)
+                last_err = ProviderError(
+                    "PROVIDER_UNAVAILABLE",
+                    "DeepSeek network connection failed.",
+                    retryable=True,
+                )
+                if attempt >= MAX_RETRY_ATTEMPTS:
+                    raise last_err from exc
+                self._sleep_backoff(attempt, None, cancel)
+                continue
+            except APIStatusError as exc:
+                self._budget.settle(reservation, None)
+                mapped = _map_status_error(exc)
+                if not mapped.retryable or attempt >= MAX_RETRY_ATTEMPTS:
+                    raise mapped from exc
+                last_err = mapped
+                retry_after = _parse_retry_after(exc)
+                self._sleep_backoff(attempt, retry_after, cancel)
+                continue
+            except Exception as exc:
+                self._budget.settle(reservation, None)
+                raise ProviderError(
+                    "PROVIDER_PROTOCOL",
+                    f"Unexpected provider client error: {type(exc).__name__}",
+                ) from exc
+
+            turn = _parse_response(response)
+            self._budget.settle(reservation, turn.usage)
+            return turn
+
+        assert last_err is not None
+        raise last_err
+
+    def _sleep_backoff(self, attempt: int, retry_after: float | None, cancel: Cancel) -> None:
+        base = 1.0 if attempt == 1 else 2.0
+        delay = retry_after if retry_after is not None else min(30.0, base + (self._rng() * 0.25))
+        self._emit(
+            RunEvent(
+                kind="retry",
+                phase=Phase.PLAN,
+                message=f"Retrying DeepSeek request after {delay:.2f}s (attempt {attempt + 1}).",
+                data={"attempt": attempt + 1, "delay_s": round(delay, 2)},
+                at=utc_now_iso(),
+            )
+        )
+        if cancel.wait(delay):
+            raise Cancelled("CANCELLED", "Cancelled during API retry backoff.")
+
+
+def probe(
+    key: str,
+    model: str,
+    cancel: Cancel,
+    *,
+    client_factory: Callable[[str], Any] | None = None,
+) -> Usage:
+    """Perform a small explicit opt-in probe against DeepSeek official API."""
+    check_cancel(cancel)
+    client = (client_factory or _build_openai_client)(key)
+    try:
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": "Reply with OK."}],
+                max_tokens=16,
+                stream=False,
+                extra_body={"thinking": {"type": "disabled"}},
+            )
+        except APIStatusError as exc:
+            raise _map_status_error(exc) from exc
+        except APITimeoutError as exc:
+            raise ProviderError("NETWORK_TIMEOUT", "Probe timed out.") from exc
+        except APIConnectionError as exc:
+            raise ProviderError("PROVIDER_UNAVAILABLE", "Probe connection failed.") from exc
+
+        turn = _parse_response(response)
+        return turn.usage or Usage(input_tokens=0, output_tokens=0, cached_input_tokens=None)
+    finally:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass

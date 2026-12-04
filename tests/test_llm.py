@@ -1,0 +1,261 @@
+"""Tests for DeepSeekClient protocol, serialization, retries, and error mapping."""
+
+from __future__ import annotations
+
+import json
+import threading
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from openai import APIConnectionError, APIStatusError, APITimeoutError
+
+from agent_app.budget import Budget
+from agent_app.errors import Cancelled, ProviderError
+from agent_app.llm import (
+    DEEPSEEK_BASE_URL,
+    DeepSeekClient,
+    assistant_message,
+    probe,
+    tool_message,
+)
+from agent_app.models import ModelTurn, Settings, ToolCall, ToolResult, Usage
+
+
+def _make_completion(
+    *,
+    content: str | None = None,
+    tool_calls: list[dict] | None = None,
+    finish_reason: str = "stop",
+    prompt_tokens: int | None = 100,
+    completion_tokens: int | None = 20,
+    cached_tokens: int | None = 40,
+    reasoning_content: str | None = "secret-thought",
+):
+    tc_objs = []
+    for tc in tool_calls or []:
+        tc_objs.append(
+            SimpleNamespace(
+                id=tc["id"],
+                function=SimpleNamespace(name=tc["name"], arguments=tc["arguments"]),
+            )
+        )
+    msg = SimpleNamespace(
+        content=content,
+        tool_calls=tc_objs,
+        reasoning_content=reasoning_content,
+    )
+    usage = None
+    if prompt_tokens is not None and completion_tokens is not None:
+        usage = SimpleNamespace(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=cached_tokens),
+        )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason=finish_reason, message=msg)],
+        usage=usage,
+    )
+
+
+def _status_error(code: int, message: str = "err", headers: dict[str, str] | None = None):
+    req = httpx.Request("POST", f"{DEEPSEEK_BASE_URL}/chat/completions")
+    resp = httpx.Response(code, headers=headers or {}, request=req)
+    return APIStatusError(message, response=resp, body=None)
+
+
+def test_message_serialization_roundtrip() -> None:
+    c1 = ToolCall(id="call_1", name="list_dir", arguments='{"path":"."}')
+    c2 = ToolCall(id="call_2", name="read_file", arguments='{"path":"a.py"}')
+    turn = ModelTurn(
+        content=None,
+        calls=[c1, c2],
+        finish_reason="tool_calls",
+        usage=Usage(10, 5, None),
+        reasoning_content="should_not_appear",
+    )
+    amsg = assistant_message(turn, thinking=False)
+    assert amsg["role"] == "assistant"
+    assert amsg["content"] is None
+    assert "reasoning_content" not in amsg
+    assert len(amsg["tool_calls"]) == 2
+    assert amsg["tool_calls"][0]["id"] == "call_1"
+
+    tmsg = tool_message(c1, ToolResult(ok=True, code="OK", data={"entries": []}))
+    assert tmsg["role"] == "tool"
+    assert tmsg["tool_call_id"] == "call_1"
+    decoded = json.loads(tmsg["content"])
+    assert decoded == {"ok": True, "code": "OK", "data": {"entries": []}}
+
+
+def test_deepseek_client_payload_and_429_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured_kwargs: list[dict] = []
+    responses: list[object] = [
+        _status_error(429, "rate limit", headers={"Retry-After": "0.01"}),
+        _make_completion(
+            content=None,
+            tool_calls=[{"id": "c1", "name": "list_dir", "arguments": '{"path":"."}'}],
+            finish_reason="tool_calls",
+            prompt_tokens=200,
+            completion_tokens=30,
+        ),
+    ]
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured_kwargs.append(kwargs)
+            nxt = responses.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+
+    class FakeClient:
+        def __init__(self, _key: str) -> None:
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    settings = Settings()
+    budget = Budget(settings)
+    events = []
+    client = DeepSeekClient(
+        "sk-secret-key-9999",
+        settings,
+        budget,
+        events.append,
+        client_factory=FakeClient,
+        rng=lambda: 0.0,
+    )
+    turn = client.complete(
+        [{"role": "user", "content": "hi"}],
+        [{"type": "function", "function": {"name": "list_dir", "parameters": {}}}],
+        1024,
+        threading.Event(),
+    )
+    client.close()
+
+    assert len(captured_kwargs) == 2
+    assert captured_kwargs[0]["model"] == "deepseek-v4-pro"
+    assert captured_kwargs[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert captured_kwargs[0]["stream"] is False
+    assert turn.calls[0].id == "c1"
+    assert budget.calls_used == 2  # both attempts accounted
+    assert len(events) == 1
+    assert "sk-secret-key-9999" not in events[0].message
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_code"),
+    [
+        (401, "AUTH_FAILED"),
+        (402, "BALANCE_LOW"),
+        (404, "MODEL_UNAVAILABLE"),
+        (400, "PROVIDER_PROTOCOL"),
+    ],
+)
+def test_permanent_errors_do_not_retry(code: int, expected_code: str) -> None:
+    attempts = 0
+
+    class FakeCompletions:
+        def create(self, **_kwargs):
+            nonlocal attempts
+            attempts += 1
+            raise _status_error(code, "permanent failure")
+
+    class FakeClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    budget = Budget(Settings())
+    client = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        budget,
+        lambda _e: None,
+        client_factory=FakeClient,
+    )
+    with pytest.raises(ProviderError) as exc:
+        client.complete([{"role": "user", "content": "hi"}], [], 1024, threading.Event())
+    assert exc.value.code == expected_code
+    assert attempts == 1
+
+
+def test_timeout_cancel_missing_usage_length_and_probe() -> None:
+    cancel = threading.Event()
+
+    class CancelDuringBackoffCompletions:
+        def create(self, **_kwargs):
+            cancel.set()
+            raise APITimeoutError(request=httpx.Request("POST", DEEPSEEK_BASE_URL))
+
+    class FakeClient1:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(completions=CancelDuringBackoffCompletions())
+
+    c1 = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        Budget(Settings()),
+        lambda _e: None,
+        client_factory=FakeClient1,
+    )
+    with pytest.raises(Cancelled):
+        c1.complete([{"role": "user", "content": "hi"}], [], 1024, cancel)
+
+    # Length finish reason & missing usage & connection error
+    class MissingUsageClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: _make_completion(
+                        content="ok",
+                        finish_reason="stop",
+                        prompt_tokens=None,
+                        completion_tokens=None,
+                    )
+                )
+            )
+
+    b2 = Budget(Settings())
+    c2 = DeepSeekClient(
+        "sk-12345678", Settings(), b2, lambda _e: None, client_factory=MissingUsageClient
+    )
+    turn = c2.complete([{"role": "user", "content": "hi"}], [], 1024, threading.Event())
+    assert turn.usage is None
+    assert b2.total_tokens > 0
+
+    class LengthClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: _make_completion(content="cut", finish_reason="length")
+                )
+            )
+
+    c3 = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        Budget(Settings()),
+        lambda _e: None,
+        client_factory=LengthClient,
+    )
+    with pytest.raises(ProviderError) as exc_len:
+        c3.complete([{"role": "user", "content": "hi"}], [], 1024, threading.Event())
+    assert exc_len.value.code == "PROVIDER_LENGTH"
+
+    class ProbeClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: _make_completion(
+                        content="OK", finish_reason="stop", prompt_tokens=10, completion_tokens=2
+                    )
+                )
+            )
+
+    u = probe("sk-12345678", "deepseek-v4-pro", threading.Event(), client_factory=ProbeClient)
+    assert u.input_tokens == 10
+    assert u.output_tokens == 2
+    _ = APIConnectionError
