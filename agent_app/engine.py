@@ -1,0 +1,608 @@
+"""Single-run orchestration state machine, phase loops, and stall/batch enforcement."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from decimal import Decimal
+from typing import Any
+
+from .budget import Budget
+from .config import validate_settings
+from .context import Context, checkpoint
+from .errors import AgentError, Cancelled, InputError, ProviderError, check_cancel
+from .events import EventSink, Redactor
+from .llm import ModelClient
+from .models import (
+    Approve,
+    Cancel,
+    Emit,
+    Json,
+    Phase,
+    RunEvent,
+    RunRequest,
+    RunResult,
+    RunStatus,
+    ToolResult,
+    utc_now_iso,
+)
+from .plan import PlanStore
+from .preprocess import preprocess
+from .registry import ToolRegistry
+from .report import write_report
+from .resources import load_prompt
+from .runner import CommandRunner
+from .verify import Verifier, check_artifacts
+from .workspace import Workspace, sha256_bytes
+
+PHASE_LOOP_CAPS: dict[Phase, int] = {
+    Phase.PLAN: 8,
+    Phase.GENERATE: 32,
+    Phase.VERIFY: 20,
+}
+MAX_EMPTY_STREAK = 2
+MAX_NO_PROGRESS_SIG = 3
+MAX_COMPACTIONS_NO_PROGRESS = 2
+MAX_REPAIR_CYCLES = 3
+
+
+def _architecture_index(arch: Json) -> Json:
+    return {
+        "title": arch.get("title"),
+        "sources": arch.get("sources"),
+        "requirements_ids": [r["id"] for r in arch.get("requirements", [])],
+        "observations_count": len(arch.get("observations", [])),
+        "components": [c["name"] for c in arch.get("components", [])],
+        "artifacts": [
+            {"id": a["id"], "kind": a["kind"], "declared_paths": a["declared_paths"]}
+            for a in arch.get("artifacts", [])
+        ],
+        "file_references": arch.get("file_references", []),
+        "diagrams_summary": [
+            {
+                "id": d["id"],
+                "name": d["name"],
+                "view": d["view"],
+                "inferred_kind": d["inferred_kind"],
+            }
+            for d in arch.get("diagrams", [])
+        ],
+        "warnings_count": len(arch.get("warnings", [])),
+    }
+
+
+class AgentEngine:
+    """Orchestrates PREPROCESS -> PLAN -> GENERATE -> VERIFY -> REPORT for a single run."""
+
+    def __init__(
+        self,
+        client_factory: Callable[..., ModelClient],
+        emit: Emit,
+        approve: Approve,
+        *,
+        clock: Callable[[], float] | None = None,
+        runner_factory: Callable[..., CommandRunner] | None = None,
+    ) -> None:
+        self._client_factory = client_factory
+        self._emit = emit
+        self._approve = approve
+        self._clock = clock
+        self._runner_factory = runner_factory
+
+        # Per-run active handles (cleared on exit)
+        self._client: ModelClient | None = None
+        self._plan_store: PlanStore | None = None
+        self._verifier: Verifier | None = None
+        self._architecture: Json | None = None
+        self._workspace: Workspace | None = None
+        self._runner: CommandRunner | None = None
+        self._seen_call_ids: set[str] = set()
+        self._emit_fn: Emit = emit
+
+    def _emit_event(self, kind: str, phase: Phase, message: str, data: Json | None = None) -> None:
+        self._emit_fn(
+            RunEvent(
+                kind=kind,
+                phase=phase,
+                message=message,
+                data=data or {},
+                at=utc_now_iso(),
+            )
+        )
+
+    def _check_phase_gate(self, phase: Phase) -> list[str]:
+        assert self._workspace is not None and self._plan_store is not None
+        if phase == Phase.PLAN:
+            return self._plan_store.validate_plan_ready()
+        if phase == Phase.GENERATE:
+            issues = check_artifacts(self._workspace, self._plan_store.get())
+            return [i["message"] for i in issues]
+        if phase == Phase.VERIFY:
+            assert self._verifier is not None
+            ev = self._verifier.evaluate()
+            return list(ev["artifact_issues"]) and [i["message"] for i in ev["artifact_issues"]]
+        return []
+
+    def _loop(
+        self,
+        phase: Phase,
+        context: Context,
+        registry: ToolRegistry,
+        budget: Budget,
+        cancel: Cancel,
+    ) -> Json:
+        assert self._client is not None
+        assert self._workspace is not None
+        assert self._plan_store is not None
+        assert self._architecture is not None
+
+        registry.reset_completion_candidate()
+        tools = registry.schemas(phase)
+        max_iters = PHASE_LOOP_CAPS[phase]
+
+        empty_streak = 0
+        last_sig: tuple[Any, ...] | None = None
+        same_sig_count = 0
+        last_manifest_hash = self._workspace.snapshot()["manifest_hash"]
+        last_plan_rev = self._plan_store.revision
+        compactions_no_progress = 0
+        length_retried = False
+        repair_cycles = 0
+        saw_test_failure = False
+        edited_since_failure = False
+
+        for _step in range(1, max_iters + 1):
+            check_cancel(cancel)
+            budget.check()
+
+            evidence_snap = self._verifier.evaluate() if self._verifier else {}
+            cp = checkpoint(
+                self._workspace,
+                self._architecture,
+                self._plan_store.get(),
+                evidence_snap,
+            )
+            messages = context.pack(cp, tools)
+            if context.compacted_last_pack:
+                self._emit_event(
+                    "context_compacted",
+                    phase,
+                    "Context compacted oldest batch; re-seeded from checkpoint.",
+                    {"compaction_count": context.compaction_count},
+                )
+                cur_hash = self._workspace.snapshot()["manifest_hash"]
+                if cur_hash == last_manifest_hash and self._plan_store.revision == last_plan_rev:
+                    compactions_no_progress += 1
+                    if compactions_no_progress > MAX_COMPACTIONS_NO_PROGRESS:
+                        raise AgentError(
+                            "NO_PROGRESS",
+                            f"Phase {phase.value} compacted {compactions_no_progress} "
+                            "times without progress.",
+                        )
+                else:
+                    compactions_no_progress = 0
+
+            try:
+                turn = self._client.complete(
+                    messages,
+                    tools,
+                    budget._settings.output_tokens,
+                    cancel,
+                )
+                length_retried = False
+            except ProviderError as exc:
+                if exc.code in ("PROVIDER_LENGTH", "CONTEXT_LIMIT") and not length_retried:
+                    length_retried = True
+                    context.reset_batches()
+                    context.inject_user_note(
+                        f"Previous response hit {exc.code}; continue concisely from checkpoint."
+                    )
+                    self._emit_event(
+                        "context_reset",
+                        phase,
+                        f"Resetting conversation history from checkpoint after {exc.code}.",
+                        {"code": exc.code},
+                    )
+                    continue
+                raise
+
+            if not turn.calls:
+                empty_streak += 1
+                context.append_turn(turn, [])
+                if empty_streak >= MAX_EMPTY_STREAK:
+                    raise AgentError(
+                        "NO_PROGRESS",
+                        f"Model returned {empty_streak} consecutive turns with no tool "
+                        f"calls in {phase.value}.",
+                    )
+                missing = self._check_phase_gate(phase)
+                hint = (
+                    "No tool calls were returned. Complete required actions or "
+                    "call finish_phase alone."
+                )
+                if missing:
+                    hint += f" Missing gate items: {missing[:5]}"
+                context.inject_user_note(hint)
+                continue
+
+            empty_streak = 0
+
+            # Validate unique tool call IDs across the run
+            batch_ids: set[str] = set()
+            for call in turn.calls:
+                if call.id in batch_ids or call.id in self._seen_call_ids:
+                    raise ProviderError(
+                        "PROVIDER_PROTOCOL",
+                        f"Duplicate or reused tool_call id: {call.id!r}",
+                    )
+                batch_ids.add(call.id)
+                self._seen_call_ids.add(call.id)
+
+            has_finish = any(c.name == "finish_phase" for c in turn.calls)
+            results: list[ToolResult] = []
+            for call in turn.calls:
+                check_cancel(cancel)
+                if call.name == "finish_phase" and has_finish and len(turn.calls) > 1:
+                    results.append(
+                        ToolResult(
+                            False,
+                            "INVALID_BATCH",
+                            {
+                                "message": (
+                                    "finish_phase must be the only tool call in its response."
+                                )
+                            },
+                        )
+                    )
+                    continue
+                res = registry.dispatch(call, phase)
+                results.append(res)
+                self._emit_event(
+                    "tool_result",
+                    phase,
+                    f"{call.name} -> {res.code}",
+                    {"tool": call.name, "ok": res.ok, "code": res.code},
+                )
+
+            context.append_turn(turn, results)
+
+            if phase == Phase.VERIFY:
+                for call, res in zip(turn.calls, results, strict=True):
+                    if call.name in {"write_file", "edit_file"} and res.ok and saw_test_failure:
+                        edited_since_failure = True
+                    elif call.name == "run_command" and res.code == "TEST_FAILED":
+                        if edited_since_failure:
+                            repair_cycles += 1
+                            edited_since_failure = False
+                            if repair_cycles >= MAX_REPAIR_CYCLES:
+                                raise AgentError(
+                                    "NO_PROGRESS",
+                                    f"Exceeded maximum {MAX_REPAIR_CYCLES} failed "
+                                    "test repair cycles.",
+                                )
+                        saw_test_failure = True
+
+            cur_hash = self._workspace.snapshot()["manifest_hash"]
+            cur_rev = self._plan_store.revision
+            if cur_hash != last_manifest_hash or cur_rev != last_plan_rev:
+                last_manifest_hash = cur_hash
+                last_plan_rev = cur_rev
+                compactions_no_progress = 0
+
+            candidate = registry.completion_candidate()
+            if (
+                candidate is not None
+                and len(turn.calls) == 1
+                and turn.calls[0].name == "finish_phase"
+            ):
+                gate_issues = self._check_phase_gate(phase)
+                if not gate_issues:
+                    return candidate
+                registry.reset_completion_candidate()
+                context.inject_user_note(f"finish_phase rejected by host gate: {gate_issues[:6]}")
+
+            sig = (phase.value, cur_rev, cur_hash, tuple(r.code for r in results))
+            if sig == last_sig:
+                same_sig_count += 1
+                if same_sig_count >= MAX_NO_PROGRESS_SIG:
+                    raise AgentError(
+                        "NO_PROGRESS",
+                        f"Phase {phase.value} stalled with identical state/results "
+                        f"{same_sig_count} times.",
+                    )
+            else:
+                last_sig = sig
+                same_sig_count = 1
+
+        raise BudgetError_or_no_progress(phase, max_iters)
+
+    def run(self, request: RunRequest, key: str, cancel: Cancel) -> RunResult:
+        """Execute a complete bounded generation run."""
+        validate_settings(request.settings)
+        redactor = Redactor([key])
+        self._seen_call_ids = set()
+        phase_timeline: list[Json] = []
+
+        # Create workspace exclusively before starting sink/run
+        ws = Workspace.create(request.output_parent)
+        self._workspace = ws
+        sink = EventSink(queue=None, log_path=ws.meta / "events.jsonl", redactor=redactor)
+
+        def combined_emit(ev: RunEvent) -> None:
+            sink.emit(ev)
+            self._emit(ev)
+
+        self._emit_fn = combined_emit
+        budget = (
+            Budget(request.settings, clock=self._clock) if self._clock else Budget(request.settings)
+        )
+
+        status = RunStatus.FAILED
+        reason = "Run did not complete."
+        runner: CommandRunner | None = None
+        client: ModelClient | None = None
+        plan_store: PlanStore | None = None
+        verifier: Verifier | None = None
+        arch: Json | None = None
+
+        try:
+            check_cancel(cancel)
+            phase_timeline.append(
+                {"phase": Phase.PREPROCESS.value, "at": utc_now_iso(), "detail": "start"}
+            )
+            self._emit_event(
+                "phase", Phase.PREPROCESS, "Validating and preprocessing input documents."
+            )
+
+            if request.doc.resolve() == request.views.resolve():
+                raise InputError(
+                    "INPUT_INVALID",
+                    "Architecture documentation and views must be distinct files.",
+                )
+            doc_raw = request.doc.read_bytes() if request.doc.is_file() else b""
+            views_raw = request.views.read_bytes() if request.views.is_file() else b""
+            doc_text = ws.read_input(request.doc)
+            views_text = ws.read_input(request.views)
+            if len(doc_raw) + len(views_raw) > 1024 * 1024:
+                raise InputError("INPUT_TOO_LARGE", "Combined input files exceed 1 MiB.")
+
+            # Copy normalized inputs into .agent/input/
+            input_dir = ws.meta / "input"
+            input_dir.mkdir(parents=True, exist_ok=True)
+            (input_dir / "Architecture_Documentation.md").write_text(
+                doc_text, encoding="utf-8", newline="\n"
+            )
+            (input_dir / "Architecture_View.md").write_text(
+                views_text, encoding="utf-8", newline="\n"
+            )
+
+            arch = preprocess(
+                doc_text,
+                views_text,
+                doc_filename=request.doc.name,
+                views_filename=request.views.name,
+                doc_raw_sha256=sha256_bytes(doc_raw),
+                views_raw_sha256=sha256_bytes(views_raw),
+            )
+            self._architecture = arch
+            ws.write_meta("architecture.json", arch)
+
+            plan_store = PlanStore(ws, arch)
+            self._plan_store = plan_store
+            verifier = Verifier(ws, plan_store)
+            self._verifier = verifier
+
+            if self._runner_factory is not None:
+                runner = self._runner_factory(
+                    ws,
+                    cancel,
+                    self._approve,
+                    combined_emit,
+                    redactor,
+                    request.allow_execution,
+                    budget.remaining_seconds,
+                )
+            else:
+                runner = CommandRunner(
+                    ws,
+                    cancel,
+                    self._approve,
+                    combined_emit,
+                    redactor,
+                    allow_execution=request.allow_execution,
+                    remaining_seconds_fn=budget.remaining_seconds,
+                )
+            self._runner = runner
+
+            client = self._client_factory(key, request.settings, budget, combined_emit)
+            self._client = client
+
+            sources = {"documentation": doc_text, "views": views_text}
+            registry = ToolRegistry(
+                workspace=ws,
+                architecture=arch,
+                sources=sources,
+                plan=plan_store,
+                runner=runner,
+                budget=budget,
+                cancel=cancel,
+                record_command=verifier.record,
+            )
+
+            limits_summary = {
+                "max_calls": request.settings.max_calls,
+                "max_tools": request.settings.max_tools,
+                "max_seconds": request.settings.max_seconds,
+                "max_tokens": request.settings.max_tokens,
+                "max_cost_usd": str(request.settings.max_cost_usd),
+            }
+            arch_idx = _architecture_index(arch)
+            avail_recipes = runner.available_recipes()
+
+            # PLAN phase
+            phase_timeline.append(
+                {"phase": Phase.PLAN.value, "at": utc_now_iso(), "detail": "start"}
+            )
+            self._emit_event("phase", Phase.PLAN, "Planning implementation.")
+            plan_ctx = Context(
+                load_prompt("plan"),
+                {
+                    "phase": Phase.PLAN.value,
+                    "architecture_index": arch_idx,
+                    "plan": plan_store.get(),
+                    "limits": limits_summary,
+                    "available_recipes": avail_recipes,
+                },
+                request.settings,
+            )
+            self._loop(Phase.PLAN, plan_ctx, registry, budget, cancel)
+
+            # GENERATE phase
+            phase_timeline.append(
+                {"phase": Phase.GENERATE.value, "at": utc_now_iso(), "detail": "start"}
+            )
+            self._emit_event("phase", Phase.GENERATE, "Generating project source, tests, and docs.")
+            gen_ctx = Context(
+                load_prompt("generate"),
+                {
+                    "phase": Phase.GENERATE.value,
+                    "architecture_index": arch_idx,
+                    "plan": plan_store.get(),
+                    "limits": limits_summary,
+                    "available_recipes": avail_recipes,
+                },
+                request.settings,
+            )
+            self._loop(Phase.GENERATE, gen_ctx, registry, budget, cancel)
+
+            # VERIFY phase
+            phase_timeline.append(
+                {"phase": Phase.VERIFY.value, "at": utc_now_iso(), "detail": "start"}
+            )
+            self._emit_event("phase", Phase.VERIFY, "Verifying generated artifacts and tests.")
+            ver_ctx = Context(
+                load_prompt("verify"),
+                {
+                    "phase": Phase.VERIFY.value,
+                    "architecture_index": arch_idx,
+                    "plan": plan_store.get(),
+                    "limits": limits_summary,
+                    "available_recipes": avail_recipes,
+                },
+                request.settings,
+            )
+            ver_candidate = self._loop(Phase.VERIFY, ver_ctx, registry, budget, cancel)
+
+            if verifier.is_success():
+                status = RunStatus.SUCCESS
+                reason = ver_candidate.get("summary") or "Generation and verification passed."
+            else:
+                ev = verifier.evaluate()
+                snap = ws.snapshot()
+                if snap["file_count"] > 0 and not ev["artifact_issues"]:
+                    status = RunStatus.PARTIAL
+                    reason = "; ".join(ev["blocking_reasons"]) or "Verification incomplete."
+                elif snap["file_count"] > 0:
+                    status = RunStatus.PARTIAL
+                    reason = "; ".join(ev["blocking_reasons"]) or "Generated artifacts incomplete."
+                else:
+                    status = RunStatus.FAILED
+                    reason = "; ".join(ev["blocking_reasons"]) or "No usable output produced."
+
+        except Cancelled as exc:
+            status = RunStatus.CANCELLED
+            reason = exc.message
+        except AgentError as exc:
+            snap = ws.snapshot()
+            usable = (
+                snap["file_count"] > 0
+                and plan_store is not None
+                and plan_store.get().get("plan") is not None
+                and exc.code
+                not in {"AUTH_FAILED", "INPUT_INVALID", "INPUT_TOO_LARGE", "UML_MISSING"}
+            )
+            status = RunStatus.PARTIAL if usable else RunStatus.FAILED
+            reason = str(exc)
+        except Exception as exc:
+            status = RunStatus.FAILED
+            reason = f"Unexpected internal error: {type(exc).__name__}"
+            self._emit_event("error", Phase.REPORT, redactor.clean_str(reason), {"error": str(exc)})
+        finally:
+            if runner is not None:
+                runner.terminate()
+            if client is not None:
+                close_fn = getattr(client, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
+
+            phase_timeline.append(
+                {"phase": Phase.REPORT.value, "at": utc_now_iso(), "detail": status.value}
+            )
+            ver_summary = (
+                verifier.evaluate()
+                if verifier is not None
+                else {"commands": [], "blocking_reasons": [reason]}
+            )
+            plan_doc = plan_store.get() if plan_store is not None else None
+            settings_summary = {
+                "model": request.settings.model,
+                "max_calls": request.settings.max_calls,
+                "max_tools": request.settings.max_tools,
+                "max_seconds": request.settings.max_seconds,
+                "max_tokens": request.settings.max_tokens,
+                "max_cost_usd": str(request.settings.max_cost_usd),
+                "allow_execution": request.allow_execution,
+            }
+            report_error: str | None = None
+            try:
+                write_report(
+                    ws,
+                    status,
+                    reason,
+                    arch,
+                    plan_doc,
+                    ver_summary,
+                    budget.snapshot(),
+                    settings_summary=settings_summary,
+                    phase_timeline=phase_timeline,
+                    redactor=redactor,
+                )
+            except Exception as exc:
+                report_error = f"REPORT_FAILED: {exc}"
+
+            final_reason = reason if report_error is None else f"{reason} ({report_error})"
+            self._emit_event(
+                "terminal",
+                Phase.REPORT,
+                f"Run finished with status={status.value}: {final_reason}",
+                {
+                    "status": status.value,
+                    "root": str(ws.root),
+                    "reason": final_reason,
+                    "calls_used": budget.calls_used,
+                    "total_tokens": budget.total_tokens,
+                    "estimated_cost_usd": str(
+                        budget.estimated_cost_usd.quantize(Decimal("0.000001"))
+                    ),
+                },
+            )
+            sink.close()
+            self._client = None
+            self._runner = None
+
+        return RunResult(
+            status=status,
+            root=ws.root,
+            reason=final_reason,
+            usage=budget.usage(),
+            estimated_cost_usd=budget.estimated_cost_usd,
+        )
+
+
+def BudgetError_or_no_progress(phase: Phase, cap: int) -> AgentError:
+    return AgentError(
+        "NO_PROGRESS",
+        f"Phase {phase.value} exceeded loop iteration cap ({cap}) without completion.",
+    )

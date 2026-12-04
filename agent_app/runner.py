@@ -1,0 +1,626 @@
+"""Allow-listed verification command runner with explicit consent and process tree cleanup."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from .errors import PolicyError
+from .events import Redactor
+from .models import ApprovalRequest, Approve, Cancel, Emit, Phase, RunEvent, utc_now_iso
+from .workspace import Workspace, sha256_bytes
+
+MAX_CAPTURE_BYTES = 1024 * 1024  # 1 MiB combined output cap
+TAIL_CHARS = 4096
+
+_BAD_PIP_SPEC_RE = re.compile(
+    r"(?i)(^\s*(-e|--editable|-i|--index-url|--extra-index-url|-f|--find-links)\b|"
+    r"https?://|git\+|hg\+|svn\+|bzr\+|file:|^\s*\.\.?[/\\]|^\s*/|^[A-Za-z]:)"
+)
+_BAD_NPM_SPEC_RE = re.compile(r"(?i)^(https?://|git\+|file:|link:|workspace:)")
+
+
+class Recipe(StrEnum):
+    PY_INSTALL = "PY_INSTALL"
+    PY_TEST = "PY_TEST"
+    NODE_LOCK = "NODE_LOCK"
+    NODE_INSTALL = "NODE_INSTALL"
+    NODE_TEST = "NODE_TEST"
+
+
+@dataclass(slots=True)
+class CommandResult:
+    recipe: str
+    argv_display: list[str]
+    exit_code: int
+    duration_ms: int
+    stdout_tail: str
+    stderr_tail: str
+    timed_out: bool
+    cancelled: bool
+    skipped: bool
+    workspace_hash: str
+    evidence_id: str
+    manifest_file_hash: str = ""
+
+
+def _is_under(path: Path, parent: Path) -> bool:
+    try:
+        return path.resolve(strict=False).is_relative_to(parent.resolve(strict=False))
+    except OSError:
+        return False
+
+
+def _is_trusted_binary(candidate: Path, project_root: Path, *, allow_cwd: bool = False) -> bool:
+    if not candidate.is_file():
+        return False
+    if _is_under(candidate, project_root):
+        return False
+    if not allow_cwd and _is_under(candidate, Path.cwd().resolve(strict=False)):
+        return False
+    return True
+
+
+def _resolve_trusted_python(project_root: Path) -> Path | None:
+    if sys.platform == "win32":
+        py_launcher = shutil.which("py")
+        if py_launcher and _is_trusted_binary(Path(py_launcher), project_root):
+            try:
+                proc = subprocess.run(
+                    [py_launcher, "-3.11", "-c", "import sys; print(sys.executable)"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    cand = Path(proc.stdout.strip())
+                    if _is_trusted_binary(cand, project_root):
+                        return cand
+            except OSError:
+                pass
+
+    # Fallback: scan PATH excluding project and cwd (never frozen sys.executable)
+    path_dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    for d in path_dirs:
+        dp = Path(d)
+        if _is_under(dp, project_root) or _is_under(dp, Path.cwd()):
+            continue
+        exe_name = "python.exe" if sys.platform == "win32" else "python3"
+        cand = dp / exe_name
+        if _is_trusted_binary(cand, project_root):
+            return cand
+    if not getattr(sys, "frozen", False):
+        cand = Path(sys.executable)
+        if _is_trusted_binary(cand, project_root):
+            return cand
+    return None
+
+
+def _resolve_trusted_node(project_root: Path) -> tuple[Path | None, Path | None]:
+    path_dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    exe_name = "node.exe" if sys.platform == "win32" else "node"
+    for d in path_dirs:
+        dp = Path(d)
+        if _is_under(dp, project_root) or _is_under(dp, Path.cwd()):
+            continue
+        node_cand = dp / exe_name
+        if _is_trusted_binary(node_cand, project_root):
+            npm_cli = node_cand.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+            if not npm_cli.is_file() and sys.platform != "win32":
+                npm_cli = (
+                    node_cand.parent.parent / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
+                )
+            if npm_cli.is_file():
+                return node_cand, npm_cli
+    return None, None
+
+
+class CommandRunner:
+    """Executes fixed verification recipes with consent, curated env, and tree cleanup."""
+
+    def __init__(
+        self,
+        workspace: Workspace,
+        cancel: Cancel,
+        approve: Approve,
+        emit: Emit,
+        redactor: Redactor,
+        *,
+        allow_execution: bool = False,
+        python_executable: Path | None = None,
+        node_executable: Path | None = None,
+        npm_cli_js: Path | None = None,
+        popen_factory: Callable[..., Any] | None = None,
+        remaining_seconds_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self._workspace = workspace
+        self._cancel = cancel
+        self._approve = approve
+        self._emit = emit
+        self._redactor = redactor
+        self._allow_execution = allow_execution
+        self._popen_factory = popen_factory or subprocess.Popen
+        self._remaining_seconds_fn = remaining_seconds_fn
+
+        self._explicit_python = python_executable is not None
+        self._explicit_node = node_executable is not None
+        self._python = (
+            python_executable
+            if python_executable is not None
+            else _resolve_trusted_python(workspace.project)
+        )
+        if node_executable is not None:
+            self._node = node_executable
+            self._npm_cli = npm_cli_js or (
+                node_executable.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+            )
+        else:
+            self._node, self._npm_cli = _resolve_trusted_node(workspace.project)
+
+        self._denied: set[tuple[str, str]] = set()
+        self._cmd_counter = 0
+        self._lock = threading.Lock()
+        self._active_proc: Any = None
+        self._job_handle: Any = None
+
+    def available_recipes(self) -> list[str]:
+        recipes: list[str] = []
+        if self._python is not None and _is_trusted_binary(
+            self._python, self._workspace.project, allow_cwd=self._explicit_python
+        ):
+            recipes.extend([Recipe.PY_INSTALL.value, Recipe.PY_TEST.value])
+        if (
+            self._node is not None
+            and self._npm_cli is not None
+            and _is_trusted_binary(
+                self._node, self._workspace.project, allow_cwd=self._explicit_node
+            )
+            and self._npm_cli.is_file()
+        ):
+            recipes.extend(
+                [Recipe.NODE_LOCK.value, Recipe.NODE_INSTALL.value, Recipe.NODE_TEST.value]
+            )
+        return recipes
+
+    def _venv_python(self) -> Path:
+        if sys.platform == "win32":
+            return self._workspace.project / ".venv" / "Scripts" / "python.exe"
+        return self._workspace.project / ".venv" / "bin" / "python"
+
+    def _review_requirements(self) -> tuple[str, str]:
+        req_path = self._workspace.project / "requirements.txt"
+        if not req_path.is_file():
+            raise PolicyError("RUNTIME_MISSING", "requirements.txt does not exist.")
+        raw = req_path.read_bytes()
+        text = raw.decode("utf-8", errors="strict")
+        lines: list[str] = []
+        for idx, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if _BAD_PIP_SPEC_RE.search(stripped):
+                raise PolicyError(
+                    "POLICY_DENIED",
+                    f"Unsafe dependency specification on requirements.txt line {idx}: {stripped}",
+                )
+            lines.append(stripped)
+        if not lines:
+            raise PolicyError("RUNTIME_MISSING", "requirements.txt contains no packages.")
+        return sha256_bytes(raw), ", ".join(lines[:10])
+
+    def _review_package_json(self, *, require_test: bool) -> tuple[str, str]:
+        pkg_path = self._workspace.project / "package.json"
+        if not pkg_path.is_file():
+            raise PolicyError("RUNTIME_MISSING", "package.json does not exist.")
+        raw = pkg_path.read_bytes()
+        data = json.loads(raw.decode("utf-8", errors="strict"))
+        if not isinstance(data, dict):
+            raise PolicyError("INVALID_ARGS", "package.json must be a JSON object.")
+        for sec in ("dependencies", "devDependencies", "optionalDependencies"):
+            deps = data.get(sec) or {}
+            if isinstance(deps, dict):
+                for pkg, ver in deps.items():
+                    if isinstance(ver, str) and _BAD_NPM_SPEC_RE.search(ver.strip()):
+                        raise PolicyError(
+                            "POLICY_DENIED",
+                            f"Unsafe npm dependency spec for {pkg}: {ver}",
+                        )
+        test_script = str((data.get("scripts") or {}).get("test", "")).strip()
+        if require_test and not test_script:
+            raise PolicyError("RUNTIME_MISSING", "package.json defines no scripts.test.")
+        return sha256_bytes(raw), test_script or "package.json dependencies"
+
+    def _curated_env(self) -> dict[str, str]:
+        env: dict[str, str] = {}
+        keep = (
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "HOME",
+        )
+        for key in keep:
+            val = os.environ.get(key)
+            if val:
+                env[key] = val
+
+        # Curated PATH excluding project/cwd
+        safe_dirs: list[str] = []
+        cwd = Path.cwd().resolve(strict=False)
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if not d:
+                continue
+            dp = Path(d)
+            if _is_under(dp, self._workspace.project) or _is_under(dp, cwd):
+                continue
+            safe_dirs.append(d)
+        env["PATH"] = os.pathsep.join(safe_dirs)
+
+        cache_dir = self._workspace.meta / "runner_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PIP_NO_INPUT"] = "1"
+        env["PIP_CACHE_DIR"] = str(cache_dir / "pip")
+        env["PIP_CONFIG_FILE"] = "NUL" if sys.platform == "win32" else "/dev/null"
+        env["npm_config_cache"] = str(cache_dir / "npm")
+        env["npm_config_update_notifier"] = "false"
+        return env
+
+    def _next_evidence_id(self) -> str:
+        self._cmd_counter += 1
+        return f"CMD-{self._cmd_counter:03d}"
+
+    def _spawn_and_wait(
+        self,
+        argv: list[str],
+        env: dict[str, str],
+        timeout_seconds: float,
+    ) -> tuple[int, str, str, bool, bool]:
+        kwargs: dict[str, Any] = {
+            "cwd": str(self._workspace.project),
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "shell": False,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+
+        proc = self._popen_factory(argv, **kwargs)
+        with self._lock:
+            self._active_proc = proc
+            if sys.platform == "win32":
+                try:
+                    import win32api  # type: ignore[import-untyped]
+                    import win32job  # type: ignore[import-untyped]
+
+                    job = win32job.CreateJobObject(None, "")
+                    info = win32job.QueryInformationJobObject(
+                        job, win32job.JobObjectExtendedLimitInformation
+                    )
+                    info["BasicLimitInformation"]["LimitFlags"] |= (
+                        win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    )
+                    win32job.SetInformationJobObject(
+                        job, win32job.JobObjectExtendedLimitInformation, info
+                    )
+                    proc_handle = getattr(proc, "_handle", None)
+                    if proc_handle:
+                        win32job.AssignProcessToJobObject(job, proc_handle)
+                        self._job_handle = job
+                    else:
+                        win32api.CloseHandle(job)
+                except Exception:
+                    self._job_handle = None
+
+        out_buf = bytearray()
+        err_buf = bytearray()
+        buf_lock = threading.Lock()
+        total_captured = 0
+
+        def drain(stream: Any, target: bytearray) -> None:
+            nonlocal total_captured
+            if stream is None:
+                return
+            try:
+                while True:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    with buf_lock:
+                        room = MAX_CAPTURE_BYTES - total_captured
+                        if room > 0:
+                            take = chunk[:room]
+                            target.extend(take)
+                            total_captured += len(take)
+            finally:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+        t_out = threading.Thread(target=drain, args=(proc.stdout, out_buf), daemon=True)
+        t_err = threading.Thread(target=drain, args=(proc.stderr, err_buf), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        deadline = time.monotonic() + max(0.1, timeout_seconds)
+        timed_out = False
+        cancelled = False
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                break
+            if self._cancel.is_set():
+                cancelled = True
+                self.terminate()
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                self.terminate()
+                break
+            time.sleep(0.05)
+
+        t_out.join(timeout=2.0)
+        t_err.join(timeout=2.0)
+        exit_code = proc.poll()
+        if exit_code is None:
+            exit_code = -1
+
+        with self._lock:
+            self._active_proc = None
+            if self._job_handle is not None and sys.platform == "win32":
+                try:
+                    import win32api  # type: ignore[import-untyped]
+
+                    win32api.CloseHandle(self._job_handle)
+                except Exception:
+                    pass
+                self._job_handle = None
+
+        stdout_tail = self._redactor.clean_str(
+            bytes(out_buf).decode("utf-8", errors="replace")[-TAIL_CHARS:]
+        )
+        stderr_tail = self._redactor.clean_str(
+            bytes(err_buf).decode("utf-8", errors="replace")[-TAIL_CHARS:]
+        )
+        return int(exit_code), stdout_tail, stderr_tail, timed_out, cancelled
+
+    def run(self, recipe: str, timeout_seconds: int) -> CommandResult:
+        """Validate recipe, obtain explicit per-operation consent, and execute."""
+        if recipe not in {r.value for r in Recipe}:
+            raise PolicyError("INVALID_ARGS", f"Unknown verification recipe: {recipe!r}")
+        available = set(self.available_recipes())
+        if recipe not in available:
+            raise PolicyError("RUNTIME_MISSING", f"Required runtime for {recipe} is unavailable.")
+
+        snap = self._workspace.snapshot()
+        ws_hash = snap["manifest_hash"]
+        manifest_hash = ""
+        summary = ""
+        argv_steps: list[list[str]] = []
+
+        if recipe == Recipe.PY_INSTALL.value:
+            assert self._python is not None
+            manifest_hash, summary = self._review_requirements()
+            venv_py = self._venv_python()
+            if not venv_py.is_file():
+                argv_steps.append(
+                    [str(self._python), "-m", "venv", str(self._workspace.project / ".venv")]
+                )
+            argv_steps.append(
+                [
+                    str(venv_py),
+                    "-m",
+                    "pip",
+                    "install",
+                    "--disable-pip-version-check",
+                    "-r",
+                    "requirements.txt",
+                ]
+            )
+            default_max = 300
+        elif recipe == Recipe.PY_TEST.value:
+            manifest_hash, summary = self._review_requirements()
+            venv_py = self._venv_python()
+            if not venv_py.is_file():
+                raise PolicyError("RUNTIME_MISSING", "Project .venv missing; run PY_INSTALL first.")
+            has_tests = (self._workspace.project / "tests").is_dir() or any(
+                p.startswith("test_") or "/test_" in p for p in snap["files"]
+            )
+            if not has_tests:
+                raise PolicyError("RUNTIME_MISSING", "No tests directory or test files found.")
+            argv_steps.append([str(venv_py), "-m", "pytest", "-q"])
+            default_max = 120
+        elif recipe == Recipe.NODE_LOCK.value:
+            assert self._node is not None and self._npm_cli is not None
+            manifest_hash, summary = self._review_package_json(require_test=False)
+            argv_steps.append(
+                [
+                    str(self._node),
+                    str(self._npm_cli),
+                    "install",
+                    "--package-lock-only",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                ]
+            )
+            default_max = 300
+        elif recipe == Recipe.NODE_INSTALL.value:
+            assert self._node is not None and self._npm_cli is not None
+            manifest_hash, summary = self._review_package_json(require_test=False)
+            if not (self._workspace.project / "package-lock.json").is_file():
+                raise PolicyError(
+                    "RUNTIME_MISSING", "package-lock.json missing; run NODE_LOCK first."
+                )
+            argv_steps.append(
+                [
+                    str(self._node),
+                    str(self._npm_cli),
+                    "ci",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                ]
+            )
+            default_max = 300
+        else:  # NODE_TEST
+            assert self._node is not None and self._npm_cli is not None
+            manifest_hash, summary = self._review_package_json(require_test=True)
+            argv_steps.append([str(self._node), str(self._npm_cli), "test", "--ignore-scripts"])
+            default_max = 120
+
+        display_argv = argv_steps[-1]
+        ev_id = self._next_evidence_id()
+        state_key = (recipe, ws_hash)
+
+        if not self._allow_execution or state_key in self._denied:
+            return CommandResult(
+                recipe=recipe,
+                argv_display=display_argv,
+                exit_code=-1,
+                duration_ms=0,
+                stdout_tail="",
+                stderr_tail="Execution disabled or previously denied for this workspace state.",
+                timed_out=False,
+                cancelled=False,
+                skipped=True,
+                workspace_hash=ws_hash,
+                evidence_id=ev_id,
+                manifest_file_hash=manifest_hash,
+            )
+
+        warning_text = (
+            "WARNING: Not an OS sandbox. Executed code runs with full current-user "
+            "filesystem and network privileges. Manifest/script summary: " + summary
+        )
+        req = ApprovalRequest(
+            recipe=recipe,
+            argv=display_argv,
+            cwd=self._workspace.project,
+            manifest_hash=ws_hash,
+            warning=warning_text,
+        )
+        if not self._approve(req):
+            self._denied.add(state_key)
+            return CommandResult(
+                recipe=recipe,
+                argv_display=display_argv,
+                exit_code=-1,
+                duration_ms=0,
+                stdout_tail="",
+                stderr_tail="Execution denied by user.",
+                timed_out=False,
+                cancelled=False,
+                skipped=True,
+                workspace_hash=ws_hash,
+                evidence_id=ev_id,
+                manifest_file_hash=manifest_hash,
+            )
+
+        effective_timeout = float(min(max(1, timeout_seconds), default_max))
+        if self._remaining_seconds_fn is not None:
+            effective_timeout = min(effective_timeout, max(1.0, self._remaining_seconds_fn()))
+
+        self._emit(
+            RunEvent(
+                kind="command_start",
+                phase=Phase.VERIFY,
+                message=f"Running verification recipe {recipe}.",
+                data={"recipe": recipe, "evidence_id": ev_id, "workspace_hash": ws_hash},
+                at=utc_now_iso(),
+            )
+        )
+
+        t0 = time.monotonic()
+        env = self._curated_env()
+        last_rc = 0
+        last_out = ""
+        last_err = ""
+        timed_out = False
+        cancelled = False
+
+        for step_argv in argv_steps:
+            last_rc, last_out, last_err, timed_out, cancelled = self._spawn_and_wait(
+                step_argv, env, effective_timeout
+            )
+            if last_rc != 0 or timed_out or cancelled:
+                break
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        res = CommandResult(
+            recipe=recipe,
+            argv_display=display_argv,
+            exit_code=last_rc,
+            duration_ms=duration_ms,
+            stdout_tail=last_out,
+            stderr_tail=last_err,
+            timed_out=timed_out,
+            cancelled=cancelled,
+            skipped=False,
+            workspace_hash=ws_hash,
+            evidence_id=ev_id,
+            manifest_file_hash=manifest_hash,
+        )
+        self._emit(
+            RunEvent(
+                kind="command_end",
+                phase=Phase.VERIFY,
+                message=f"Recipe {recipe} finished (exit={last_rc}, timed_out={timed_out}).",
+                data={
+                    "recipe": recipe,
+                    "evidence_id": ev_id,
+                    "exit_code": last_rc,
+                    "duration_ms": duration_ms,
+                },
+                at=utc_now_iso(),
+            )
+        )
+        return res
+
+    def terminate(self) -> None:
+        """Terminate any active child process tree owned by this runner."""
+        with self._lock:
+            proc = self._active_proc
+        if proc is None:
+            return
+        try:
+            pid = getattr(proc, "pid", None)
+            if pid:
+                try:
+                    parent = psutil.Process(pid)
+                    for child in parent.children(recursive=True):
+                        try:
+                            child.kill()
+                        except psutil.NoSuchProcess:
+                            pass
+                    parent.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            else:
+                proc.kill()
+        except Exception:
+            pass

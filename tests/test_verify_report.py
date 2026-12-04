@@ -1,0 +1,161 @@
+"""Tests for Verifier evidence invalidation, artifact checks, and RUN_REPORT.md."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+from agent_app.models import RunStatus
+from agent_app.plan import PlanStore
+from agent_app.preprocess import preprocess
+from agent_app.report import build_manifest, write_report
+from agent_app.runner import CommandResult, Recipe
+from agent_app.verify import Verifier, check_artifacts
+from agent_app.workspace import Workspace
+from tests.test_plan import _valid_plan_for_tiny
+
+
+def _populate_valid_project(ws: Workspace) -> dict[str, str]:
+    shas = {}
+    shas["README.md"] = ws.atomic_write(
+        "README.md", "# Tiny\n## Run\npython app.py\n## Test\npytest\n", create_only=True
+    )
+    shas["Dockerfile"] = ws.atomic_write(
+        "Dockerfile", 'FROM python:3.11-slim\nCMD ["python", "app.py"]\n', create_only=True
+    )
+    shas["requirements.txt"] = ws.atomic_write(
+        "requirements.txt", "pytest==9.2.0\n", create_only=True
+    )
+    shas["app.py"] = ws.atomic_write(
+        "app.py", "def add(a: int, b: int) -> int:\n    return a + b\n", create_only=True
+    )
+    shas["tests/test_app.py"] = ws.atomic_write(
+        "tests/test_app.py",
+        "from app import add\ndef test_add():\n    assert add(1, 2) == 3\n",
+        create_only=True,
+    )
+    shas["docs/traceability.csv"] = ws.atomic_write(
+        "docs/traceability.csv",
+        (
+            "Requirement ID,Files,Tests\nFR-1,app.py,tests/test_app.py\n"
+            "ASR-1,app.py,tests/test_app.py\n"
+        ),
+        create_only=True,
+    )
+    shas["docs/architecture-decisions.md"] = ws.atomic_write(
+        "docs/architecture-decisions.md", "# Decisions\nUse SQLite.\n", create_only=True
+    )
+    return shas
+
+
+def test_artifact_checks_and_verifier_invalidation(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    arch = preprocess(doc_p.read_text(encoding="utf-8"), view_p.read_text(encoding="utf-8"))
+    ws = Workspace.create(tmp_path)
+    store = PlanStore(ws, arch)
+    store.replace(_valid_plan_for_tiny(), 0)
+
+    # Missing artifacts detected
+    issues_missing = check_artifacts(ws, store.get())
+    assert len(issues_missing) >= 7
+
+    shas = _populate_valid_project(ws)
+    assert check_artifacts(ws, store.get()) == []
+
+    store.update_todo("TODO-1", "done", ["app.py"], 1)
+    store.update_todo("TODO-2", "done", ["tests/test_app.py"], 2)
+
+    verifier = Verifier(ws, store)
+    ws_hash = ws.snapshot()["manifest_hash"]
+    req_hash = shas["requirements.txt"]
+
+    verifier.record(
+        CommandResult(
+            recipe=Recipe.PY_INSTALL.value,
+            argv_display=["pip", "install"],
+            exit_code=0,
+            duration_ms=100,
+            stdout_tail="Successfully installed pytest",
+            stderr_tail="",
+            timed_out=False,
+            cancelled=False,
+            skipped=False,
+            workspace_hash=ws_hash,
+            evidence_id="CMD-001",
+            manifest_file_hash=req_hash,
+        )
+    )
+    # Zero tests / exit code 5 rejected
+    verifier.record(
+        CommandResult(
+            recipe=Recipe.PY_TEST.value,
+            argv_display=["pytest", "-q"],
+            exit_code=5,
+            duration_ms=50,
+            stdout_tail="no tests ran",
+            stderr_tail="",
+            timed_out=False,
+            cancelled=False,
+            skipped=False,
+            workspace_hash=ws_hash,
+            evidence_id="CMD-002",
+        )
+    )
+    assert verifier.is_success() is False
+
+    # Passing test with count > 0 succeeds
+    verifier.record(
+        CommandResult(
+            recipe=Recipe.PY_TEST.value,
+            argv_display=["pytest", "-q"],
+            exit_code=0,
+            duration_ms=50,
+            stdout_tail="2 passed in 0.03s",
+            stderr_tail="",
+            timed_out=False,
+            cancelled=False,
+            skipped=False,
+            workspace_hash=ws_hash,
+            evidence_id="CMD-003",
+        )
+    )
+    assert verifier.is_success() is True
+
+    # Editing source invalidates test evidence
+    ws.atomic_write(
+        "app.py", "def add(a, b):\n    return a + b + 0\n", expected_sha256=shas["app.py"]
+    )
+    ev_after_src = verifier.evaluate()
+    assert ev_after_src["test_valid"] is False
+    assert ev_after_src["install_valid"] is True
+    assert verifier.is_success() is False
+
+    # Editing requirements.txt invalidates install evidence too
+    ws.atomic_write(
+        "requirements.txt",
+        "pytest==9.2.0\nflask==3.0.0\n",
+        expected_sha256=shas["requirements.txt"],
+    )
+    ev_after_req = verifier.evaluate()
+    assert ev_after_req["install_valid"] is False
+
+    # Manifest & report generation
+    manifest = build_manifest(ws)
+    assert "project/" in manifest["tree"]
+    report_path = write_report(
+        ws,
+        RunStatus.PARTIAL,
+        "Test invalidated",
+        arch,
+        store.get(),
+        ev_after_req,
+        {"calls_used": 3, "max_calls": 60, "estimated_cost_usd": str(Decimal("0.01"))},
+    )
+    assert report_path.is_file()
+    report_txt = report_path.read_text(encoding="utf-8")
+    assert "PARTIAL" in report_txt
+    assert "CMD-003" in report_txt
+    assert (ws.meta / "manifest.json").is_file()
+    assert (ws.meta / "verification.json").is_file()
