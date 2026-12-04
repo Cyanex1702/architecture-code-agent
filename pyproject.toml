@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "architecture-code-agent"
+version = "0.1.0"
+description = "Generic Windows desktop coding agent turning architectural Markdown documents into runnable software repositories."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "openai==2.54.0",
+    "httpx==0.29.0",
+    "jsonschema==4.26.0",
+    "markdown-it-py==4.3.0",
+    "psutil==7.2.2",
+    "pywin32==312; sys_platform == 'win32'",
+]
+
+[project.scripts]
+architecture-code-agent = "agent_app.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_app*"]
+
+[tool.setuptools.package-data]
+agent_app = ["assets/prompts/*.txt", "assets/schemas/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

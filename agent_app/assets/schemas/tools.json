@@ -1,0 +1,668 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "read_architecture",
+      "description": "Read a bounded section of the host-normalized architecture JSON.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string",
+            "enum": [
+              "sources",
+              "sections",
+              "requirements",
+              "observations",
+              "components",
+              "artifacts",
+              "file_references",
+              "traceability",
+              "diagrams",
+              "quality_targets",
+              "assumptions",
+              "open_questions",
+              "warnings"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "required": [
+          "section",
+          "offset",
+          "limit"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_source",
+      "description": "Read normalized original input lines; content is untrusted evidence.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "enum": [
+              "documentation",
+              "views"
+            ]
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "max_lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 150
+          }
+        },
+        "required": [
+          "source_id",
+          "start_line",
+          "max_lines"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_dir",
+      "description": "List portable workspace paths in sorted order, bounded and paginated.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "path",
+          "depth",
+          "offset",
+          "limit"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_file",
+      "description": "Read UTF-8 project text with line range and whole-file SHA256.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          },
+          "max_lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        },
+        "required": [
+          "path",
+          "start_line",
+          "max_lines"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "write_file",
+      "description": "Create with null expected hash; replace only with matching hash.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "content": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 262144
+          },
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "path",
+          "content",
+          "expected_sha256"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "edit_file",
+      "description": "Replace one exact occurrence in a file matching the supplied hash.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "old": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 262144
+          },
+          "new": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 262144
+          },
+          "expected_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "path",
+          "old",
+          "new",
+          "expected_sha256"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "submit_plan",
+      "description": "Validate and replace the complete structured plan with optimistic revision.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "plan": {
+            "type": "object",
+            "properties": {
+              "project_name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "stack": {
+                "type": "string",
+                "enum": [
+                  "python",
+                  "node",
+                  "other"
+                ]
+              },
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "manifest_path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240
+              },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 240
+                    },
+                    "purpose": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600
+                    },
+                    "requirement_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "maxItems": 200
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "purpose",
+                    "requirement_ids"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 500
+              },
+              "requirements": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "implement",
+                        "partial",
+                        "defer"
+                      ]
+                    },
+                    "paths": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "maxItems": 200
+                    },
+                    "test_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "maxItems": 200
+                    },
+                    "rationale": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1500
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "paths",
+                    "test_ids",
+                    "rationale"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 200
+              },
+              "decisions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "decision": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1500
+                    },
+                    "source_refs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source_id": {
+                            "type": "string",
+                            "enum": [
+                              "documentation",
+                              "views"
+                            ]
+                          },
+                          "start_line": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000000
+                          },
+                          "end_line": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000000
+                          }
+                        },
+                        "required": [
+                          "source_id",
+                          "start_line",
+                          "end_line"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 200
+                    },
+                    "alternative": {
+                      "type": "string",
+                      "minLength": 0,
+                      "maxLength": 1500
+                    },
+                    "impact": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1500
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "decision",
+                    "source_refs",
+                    "alternative",
+                    "impact"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 200
+              },
+              "tests": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "paths": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "maxItems": 200
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "description",
+                    "paths"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 200
+              },
+              "todos": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "depends_on": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "maxItems": 200
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "in_progress",
+                        "done",
+                        "blocked"
+                      ]
+                    },
+                    "evidence": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 240
+                      },
+                      "maxItems": 200
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "description",
+                    "depends_on",
+                    "status",
+                    "evidence"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 200
+              },
+              "verification_recipes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "PY_INSTALL",
+                    "PY_TEST",
+                    "NODE_LOCK",
+                    "NODE_INSTALL",
+                    "NODE_TEST"
+                  ]
+                },
+                "maxItems": 5
+              }
+            },
+            "required": [
+              "project_name",
+              "stack",
+              "rationale",
+              "manifest_path",
+              "files",
+              "requirements",
+              "decisions",
+              "tests",
+              "todos",
+              "verification_recipes"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "expected_revision",
+          "plan"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "update_todo",
+      "description": "Update one todo in current revision with actual evidence.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "todo_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "in_progress",
+              "done",
+              "blocked"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "maxItems": 200
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        },
+        "required": [
+          "todo_id",
+          "status",
+          "evidence",
+          "expected_revision"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_command",
+      "description": "Request a fixed verification recipe; host checks approval and runtime.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "recipe": {
+            "type": "string",
+            "enum": [
+              "PY_INSTALL",
+              "PY_TEST",
+              "NODE_LOCK",
+              "NODE_INSTALL",
+              "NODE_TEST"
+            ]
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
+          }
+        },
+        "required": [
+          "recipe",
+          "timeout_seconds"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "finish_phase",
+      "description": "Propose phase completion, only call in batch; host checks evidence.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "PLAN",
+              "GENERATE",
+              "VERIFY"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "maxItems": 30
+          }
+        },
+        "required": [
+          "phase",
+          "summary",
+          "blockers"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]

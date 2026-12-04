@@ -1,0 +1,28 @@
+# Virtual environments & build outputs
+.venv/
+.venv-build/
+build/
+dist/
+*.exe
+*.egg-info/
+
+# Python caches & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Secrets, local config & runtime outputs
+.env
+.env.local
+config.json
+key.dpapi
+runs/
+*.log
+
+# Provided archive
+Task1.rar
