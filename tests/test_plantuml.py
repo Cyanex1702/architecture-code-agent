@@ -1,0 +1,118 @@
+"""Tests for PlantUML conservative extraction and parsing."""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+from agent_app.plantuml import extract_diagrams, parse_diagram
+
+
+def test_space_fractions_13_diagrams_and_view_counts(
+    space_fractions_paths: tuple[Path, Path],
+) -> None:
+    _doc_path, views_path = space_fractions_paths
+    text = views_path.read_text(encoding="utf-8")
+    diagrams, warnings = extract_diagrams(text, "views")
+    assert len(diagrams) == 13
+    assert [d["name"] for d in diagrams] == [
+        "UseCaseDiagram",
+        "ClassDiagram",
+        "ObjectDiagram",
+        "StateDiagram",
+        "ActivityDiagram",
+        "SequenceDiagram1",
+        "SequenceDiagram2",
+        "CollaborationDiagram1",
+        "CollaborationDiagram2",
+        "PackageDiagram",
+        "ComponentDiagram",
+        "DeploymentDiagram",
+        "ContainerDiagram",
+    ]
+    assert [d["id"] for d in diagrams] == [f"D-{i:03d}" for i in range(1, 14)]
+
+    view_counts = Counter(d["view"] for d in diagrams)
+    assert view_counts == {
+        "ScenarioView": 1,
+        "LogicView": 3,
+        "ProcessView": 5,
+        "DevelopmentView": 2,
+        "PhysicalView": 2,
+    }
+
+    # Check specific diagram extractions
+    uc = diagrams[0]
+    actors = {e["name"]: e for e in uc["entities"] if e["kind"] == "actor"}
+    assert "EndUser" in actors
+    assert "Admin" in actors
+    usecases = {e["name"] for e in uc["entities"] if e["kind"] == "usecase"}
+    assert usecases == {"PlayGame", "ViewScore", "UpdateQuestions", "ViewHelp"}
+
+    cls_diag = diagrams[1]
+    classes = {e["name"]: e for e in cls_diag["entities"] if e["kind"] == "class"}
+    assert set(classes.keys()) == {"Game", "Question", "User", "Admin"}
+    assert any("play()" in m for m in classes["Game"]["members"])
+
+    # ObjectDiagram preserves declared_kind=Object separately from participant syntax
+    obj_diag = diagrams[2]
+    assert obj_diag["declared_kind"] == "Object"
+    assert len(obj_diag["entities"]) == 4
+
+    state_diag = diagrams[3]
+    assert len(state_diag["transitions"]) == 4
+
+    act_diag = diagrams[4]
+    assert len(act_diag["activity_steps"]) >= 6
+
+    collab1 = diagrams[7]
+    assert len(collab1["notes"]) == 1
+    assert "Play Game" in collab1["notes"][0]["text"]
+    _ = warnings
+
+
+def test_duplicate_names_malformed_directives_and_no_diagrams() -> None:
+    text = """
+## ProcessView
+@startuml DupName
+participant A
+participant B
+A->>B: ping
+!include https://evil.example.com/secret.puml
+unknown syntax line here
+@enduml
+
+@startuml DupName
+participant C
+C->A: pong
+@enduml
+
+@startuml UnclosedBlock
+participant D
+"""
+    diagrams, warnings = extract_diagrams(text, "views")
+    assert len(diagrams) == 2
+    assert diagrams[0]["id"] == "D-001"
+    assert diagrams[1]["id"] == "D-002"
+    assert diagrams[0]["name"] == "DupName"
+    assert diagrams[1]["name"] == "DupName"
+    assert any("!include" in u["text"] for u in diagrams[0]["unknown_lines"])
+    assert any("unknown syntax" in u["text"] for u in diagrams[0]["unknown_lines"])
+    codes = {w["code"] for w in warnings}
+    assert "UNSUPPORTED_DIRECTIVE" in codes
+    assert "MALFORMED_DIAGRAM" in codes
+
+    empty_diags, empty_warns = extract_diagrams("# Just Markdown\nNo UML here.\n", "views")
+    assert empty_diags == []
+    assert empty_warns == []
+
+
+def test_parse_diagram_standalone() -> None:
+    raw = "@startuml Tiny\nactor User\nUser -> System : hello\n@enduml"
+    diag = parse_diagram(
+        raw, {"source_id": "views", "start_line": 10, "end_line": 13}, "ScenarioView", "UseCase"
+    )
+    assert diag["name"] == "Tiny"
+    assert diag["view"] == "ScenarioView"
+    assert diag["declared_kind"] == "UseCase"
+    assert len(diag["entities"]) == 1
