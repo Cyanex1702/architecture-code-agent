@@ -131,9 +131,7 @@ def test_plan_store_rejects_missing_req_cycles_fabricated_done_and_mandatory_mis
     # Missing explicit requirement ASR-1
     p1 = _valid_plan_for_tiny()
     p1["requirements"] = [p1["requirements"][0]]
-    p1["files"] = [
-        {**f, "requirement_ids": ["FR-1"]} for f in p1["files"]
-    ]
+    p1["files"] = [{**f, "requirement_ids": ["FR-1"]} for f in p1["files"]]
     with pytest.raises(PolicyError) as exc1:
         store.replace(p1, 0)
     assert exc1.value.code == "PLAN_INVALID"
@@ -166,3 +164,121 @@ def test_plan_store_rejects_missing_req_cycles_fabricated_done_and_mandatory_mis
     store.update_todo("TODO-1", "done", ["app.py"], 1)
     res = store.update_todo("TODO-2", "done", ["CMD-001"], 2)
     assert res["todo"]["evidence"] == ["CMD-001"]
+
+
+def test_plan_store_additional_invariants(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    arch = preprocess(doc_p.read_text(encoding="utf-8"), view_p.read_text(encoding="utf-8"))
+    ws = Workspace.create(tmp_path)
+    store = PlanStore(ws, arch)
+
+    # Self-dependency rejected
+    p_self = _valid_plan_for_tiny()
+    p_self["todos"][0]["depends_on"] = ["TODO-1"]
+    with pytest.raises(PolicyError):
+        store.replace(p_self, 0)
+
+    # Duplicate todo ID rejected
+    p_dup_todo = _valid_plan_for_tiny()
+    p_dup_todo["todos"].append(dict(p_dup_todo["todos"][0]))
+    with pytest.raises(PolicyError):
+        store.replace(p_dup_todo, 0)
+
+    # Undeclared test path rejected
+    p_bad_test = _valid_plan_for_tiny()
+    p_bad_test["tests"][0]["paths"] = ["tests/undeclared.py"]
+    with pytest.raises(PolicyError):
+        store.replace(p_bad_test, 0)
+
+    # Short defer rationale rejected
+    p_defer = _valid_plan_for_tiny()
+    p_defer["requirements"][1]["status"] = "defer"
+    p_defer["requirements"][1]["rationale"] = "short"
+    with pytest.raises(PolicyError):
+        store.replace(p_defer, 0)
+
+    # Invalid decision line range rejected
+    p_dec = _valid_plan_for_tiny()
+    p_dec["decisions"][0]["source_refs"][0]["end_line"] = 999999
+    with pytest.raises(PolicyError):
+        store.replace(p_dec, 0)
+
+    # update_todo error cases: before plan, stale rev, unknown todo, test execution without CMD
+    with pytest.raises(PolicyError):
+        store.update_todo("TODO-1", "done", ["app.py"], 0)
+
+    p_cmd_todo = _valid_plan_for_tiny()
+    p_cmd_todo["todos"].append(
+        {
+            "id": "TODO-3",
+            "description": "Run tests via pytest",
+            "depends_on": ["TODO-2"],
+            "status": "pending",
+            "evidence": [],
+        }
+    )
+    store.replace(p_cmd_todo, 0)
+    ws.atomic_write("app.py", "x = 1\n", create_only=True)
+    ws.atomic_write("tests/test_app.py", "def test_x(): assert True\n", create_only=True)
+    store.update_todo("TODO-1", "done", ["app.py"], 1)
+    store.update_todo("TODO-2", "done", ["tests/test_app.py"], 2)
+
+    with pytest.raises(PolicyError) as exc_stale:
+        store.update_todo("TODO-3", "in_progress", [], 1)
+    assert exc_stale.value.code == "PLAN_STALE"
+
+    with pytest.raises(PolicyError):
+        store.update_todo("UNKNOWN", "done", ["app.py"], 3)
+
+    with pytest.raises(PolicyError):
+        store.update_todo("TODO-3", "done", ["tests/test_app.py"], 3)
+
+    # Cannot erase requirement coverage on plan revision
+    p_drop = _valid_plan_for_tiny()
+    p_drop["requirements"] = [p_drop["requirements"][0]]
+    p_drop["files"] = [{**f, "requirement_ids": ["FR-1"]} for f in p_drop["files"]]
+    with pytest.raises(PolicyError):
+        store.replace(p_drop, 3)
+
+
+def test_plan_store_extra_validation_paths(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    arch = preprocess(doc_p.read_text(encoding="utf-8"), view_p.read_text(encoding="utf-8"))
+    ws = Workspace.create(tmp_path)
+    store = PlanStore(ws, arch)
+
+    # Duplicate test ID
+    p1 = _valid_plan_for_tiny()
+    p1["tests"].append(dict(p1["tests"][0]))
+    with pytest.raises(PolicyError):
+        store.replace(p1, 0)
+
+    # Duplicate requirement ID
+    p2 = _valid_plan_for_tiny()
+    p2["requirements"].append(dict(p2["requirements"][0]))
+    with pytest.raises(PolicyError):
+        store.replace(p2, 0)
+
+    # Missing source file (only docs/tests)
+    p3 = _valid_plan_for_tiny()
+    p3["files"] = [f for f in p3["files"] if f["path"] != "app.py"]
+    for r in p3["requirements"]:
+        r["paths"] = ["README.md"]
+    with pytest.raises(PolicyError):
+        store.replace(p3, 0)
+
+    # Colliding path case-insensitively
+    p4 = _valid_plan_for_tiny()
+    p4["files"].append({"path": "APP.PY", "purpose": "dup", "requirement_ids": ["FR-1"]})
+    with pytest.raises(PolicyError):
+        store.replace(p4, 0)
+
+    # Unknown req_id on file
+    p5 = _valid_plan_for_tiny()
+    p5["files"][0]["requirement_ids"] = ["FR-999"]
+    with pytest.raises(PolicyError):
+        store.replace(p5, 0)

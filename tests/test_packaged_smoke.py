@@ -3,25 +3,21 @@
 from __future__ import annotations
 
 import json
-import tkinter as tk
+import subprocess
+import sys
 from pathlib import Path
 
-import pytest
 
-import launcher
-
-
-def test_launcher_self_test_in_source_mode(tmp_path: Path) -> None:
-    try:
-        probe_tk = tk.Tk()
-        probe_tk.withdraw()
-        probe_tk.destroy()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk display unavailable in headless environment: {exc}")
-
+def test_launcher_self_test_in_source_mode(repo_root: Path, tmp_path: Path) -> None:
     report_path = tmp_path / "self_test.json"
-    rc = launcher._run_self_test(report_path)
-    assert rc == 0
+    proc = subprocess.run(
+        [sys.executable, str(repo_root / "launcher.py"), "--self-test", str(report_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
     data = json.loads(report_path.read_text(encoding="utf-8"))
     assert data["ok"] is True
     assert data["checks"]["resources"] == "ok"

@@ -555,3 +555,328 @@ def test_engine_denied_execution_returns_partial_and_cancellation_preserves_repo
     )
     assert res_cancel.status == RunStatus.CANCELLED
     assert (res_cancel.root / "RUN_REPORT.md").is_file()
+
+
+def test_engine_protocol_stalls_repair_cap_and_error_paths(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    plan_payload = _valid_plan_for_tiny()
+
+    # 1. Identical doc and views -> FAILED with report
+    e_same = AgentEngine(lambda *_a: _ScriptedClient([]), lambda _e: None, lambda _r: False)
+    r_same = e_same.run(
+        RunRequest(doc_p, doc_p, tmp_path, Settings(), allow_execution=False),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r_same.status == RunStatus.FAILED
+    assert (r_same.root / "RUN_REPORT.md").is_file()
+
+    # 2. Empty turns -> NO_PROGRESS after 2 empty turns
+    e_empty = AgentEngine(
+        lambda *_a: _ScriptedClient(
+            [
+                ModelTurn("thinking aloud", [], "stop", Usage(10, 5, 0)),
+                ModelTurn("still no tool", [], "stop", Usage(10, 5, 0)),
+            ]
+        ),
+        lambda _e: None,
+        lambda _r: False,
+    )
+    r_empty = e_empty.run(
+        RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=False),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r_empty.status == RunStatus.FAILED
+    assert "NO_PROGRESS" in r_empty.reason
+
+    # 3. Duplicate tool_call ID -> PROVIDER_PROTOCOL failure
+    e_dup = AgentEngine(
+        lambda *_a: _ScriptedClient(
+            [
+                ModelTurn(
+                    None,
+                    [
+                        _tc(
+                            "dup1", "list_dir", {"path": ".", "depth": 1, "offset": 0, "limit": 10}
+                        ),
+                        _tc(
+                            "dup1", "list_dir", {"path": ".", "depth": 1, "offset": 0, "limit": 10}
+                        ),
+                    ],
+                    "tool_calls",
+                    Usage(10, 5, 0),
+                )
+            ]
+        ),
+        lambda _e: None,
+        lambda _r: False,
+    )
+    r_dup = e_dup.run(
+        RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=False),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r_dup.status == RunStatus.FAILED
+    assert "PROVIDER_PROTOCOL" in r_dup.reason
+
+    # 4. finish_phase mixed with other calls -> INVALID_BATCH, plus 3x stall -> NO_PROGRESS
+    e_stall = AgentEngine(
+        lambda *_a: _ScriptedClient(
+            [
+                ModelTurn(
+                    None,
+                    [
+                        _tc("m1", "list_dir", {"path": ".", "depth": 1, "offset": 0, "limit": 10}),
+                        _tc(
+                            "m2", "finish_phase", {"phase": "PLAN", "summary": "x", "blockers": []}
+                        ),
+                    ],
+                    "tool_calls",
+                    Usage(10, 5, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [_tc("s1", "list_dir", {"path": ".", "depth": 1, "offset": 0, "limit": 10})],
+                    "tool_calls",
+                    Usage(10, 5, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [_tc("s2", "list_dir", {"path": ".", "depth": 1, "offset": 0, "limit": 10})],
+                    "tool_calls",
+                    Usage(10, 5, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [_tc("s3", "list_dir", {"path": ".", "depth": 1, "offset": 0, "limit": 10})],
+                    "tool_calls",
+                    Usage(10, 5, 0),
+                ),
+            ]
+        ),
+        lambda _e: None,
+        lambda _r: False,
+    )
+    r_stall = e_stall.run(
+        RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=False),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r_stall.status == RunStatus.FAILED
+    assert "NO_PROGRESS" in r_stall.reason
+
+    # 5. Exceeding max 3 repair cycles in VERIFY lands PARTIAL
+    from agent_app.workspace import sha256_bytes
+
+    sha_bad0 = sha256_bytes(b"def add(a, b): return 0\n")
+    sha_bad1 = sha256_bytes(b"def add(a, b): return 1\n")
+    sha_bad2 = sha256_bytes(b"def add(a, b): return 2\n")
+    sha_bad3 = sha256_bytes(b"def add(a, b): return 4\n")
+    repair_turns = [
+        ModelTurn(
+            None,
+            [_tc("rp1", "submit_plan", {"expected_revision": 0, "plan": plan_payload})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rp2", "finish_phase", {"phase": "PLAN", "summary": "ok", "blockers": []})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "rg1",
+                    "write_file",
+                    {"path": "README.md", "content": "# T\nRun & Test\n", "expected_sha256": None},
+                ),
+                _tc(
+                    "rg2",
+                    "write_file",
+                    {
+                        "path": "Dockerfile",
+                        "content": "FROM python:3.11\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "rg3",
+                    "write_file",
+                    {
+                        "path": "requirements.txt",
+                        "content": "pytest==9.2.0\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "rg4",
+                    "write_file",
+                    {
+                        "path": "app.py",
+                        "content": "def add(a, b): return 0\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "rg5",
+                    "write_file",
+                    {
+                        "path": "tests/test_app.py",
+                        "content": "def test_a(): assert True\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "rg6",
+                    "write_file",
+                    {
+                        "path": "docs/traceability.csv",
+                        "content": "FR-1,ASR-1\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "rg7",
+                    "write_file",
+                    {
+                        "path": "docs/architecture-decisions.md",
+                        "content": "# D\n",
+                        "expected_sha256": None,
+                    },
+                ),
+            ],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "rg8",
+                    "update_todo",
+                    {
+                        "todo_id": "TODO-1",
+                        "status": "done",
+                        "evidence": ["app.py"],
+                        "expected_revision": 1,
+                    },
+                ),
+                _tc(
+                    "rg9",
+                    "update_todo",
+                    {
+                        "todo_id": "TODO-2",
+                        "status": "done",
+                        "evidence": ["tests/test_app.py"],
+                        "expected_revision": 2,
+                    },
+                ),
+            ],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rg10", "finish_phase", {"phase": "GENERATE", "summary": "ok", "blockers": []})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rv0", "run_command", {"recipe": "PY_INSTALL", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rv1", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "re1",
+                    "write_file",
+                    {
+                        "path": "app.py",
+                        "content": "def add(a, b): return 1\n",
+                        "expected_sha256": sha_bad0,
+                    },
+                )
+            ],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rv2", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "re2",
+                    "write_file",
+                    {
+                        "path": "app.py",
+                        "content": "def add(a, b): return 2\n",
+                        "expected_sha256": sha_bad1,
+                    },
+                )
+            ],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rv3", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "re3",
+                    "write_file",
+                    {
+                        "path": "app.py",
+                        "content": "def add(a, b): return 4\n",
+                        "expected_sha256": sha_bad2,
+                    },
+                )
+            ],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rv4", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+    ]
+    _ = sha_bad3
+    e_rep = AgentEngine(
+        lambda *_a: _ScriptedClient(repair_turns),
+        lambda _e: None,
+        lambda _r: True,
+        runner_factory=_ScriptedRunner,
+    )
+    r_rep = e_rep.run(
+        RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=True),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r_rep.status == RunStatus.PARTIAL
+    assert "repair cycles" in r_rep.reason

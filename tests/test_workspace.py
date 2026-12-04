@@ -174,3 +174,42 @@ def test_read_input_validation(tmp_path: Path) -> None:
         ws.read_input(big_md)
     assert exc.value.code == "INPUT_TOO_LARGE"
     _ = sys.platform
+
+
+def test_workspace_meta_quotas_and_input_edge_cases(tmp_path: Path) -> None:
+    ws = Workspace.create(tmp_path)
+
+    with pytest.raises(PolicyError):
+        ws.write_meta("../escape.json", {})
+
+    with pytest.raises(PolicyError):
+        ws.atomic_write("bin.txt", "abc\x00def", create_only=True)
+
+    # Writing over an existing directory is forbidden
+    (ws.project / "adir").mkdir()
+    with pytest.raises(PolicyError):
+        ws.atomic_write("adir", "hello\n", expected_sha256="0" * 64)
+
+    # Expecting sha256 on non-existent file fails with STALE_HASH
+    with pytest.raises(PolicyError) as exc_nf:
+        ws.atomic_write("missing.py", "x = 1\n", expected_sha256="0" * 64)
+    assert exc_nf.value.code == "STALE_HASH"
+
+    # Excluded directories ignored in snapshot
+    (ws.project / ".venv" / "lib").mkdir(parents=True)
+    (ws.project / ".venv" / "lib" / "ignored.py").write_text("x=1\n", encoding="utf-8")
+    assert ".venv/lib/ignored.py" not in ws.snapshot()["files"]
+
+    # read_input NUL, whitespace, and missing file
+    nul_md = tmp_path / "nul.md"
+    nul_md.write_bytes(b"# Hi\x00")
+    with pytest.raises(InputError):
+        ws.read_input(nul_md)
+
+    ws_md = tmp_path / "ws.md"
+    ws_md.write_text("   \n\t\n", encoding="utf-8")
+    with pytest.raises(InputError):
+        ws.read_input(ws_md)
+
+    with pytest.raises(InputError):
+        ws.read_input(tmp_path / "nonexistent.md")

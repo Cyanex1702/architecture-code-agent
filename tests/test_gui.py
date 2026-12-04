@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 import time
 import tkinter as tk
@@ -24,21 +25,27 @@ from agent_app.models import (
 )
 
 
-def _create_hidden_tk() -> tk.Tk:
+@pytest.fixture(scope="module")
+def tk_root():
     try:
         root = tk.Tk()
         root.withdraw()
-        return root
     except tk.TclError as exc:
         pytest.skip(f"Tk display unavailable in headless environment: {exc}")
+    yield root
+    try:
+        root.destroy()
+    except Exception:
+        pass
+    gc.collect()
 
 
 def test_gui_window_validation_run_approval_and_redaction(
+    tk_root: tk.Tk,
     tmp_path: Path,
     tiny_fixture_paths: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root = _create_hidden_tk()
     monkeypatch.setattr(gui, "load_settings", lambda: Settings())
     monkeypatch.setattr(gui, "load_key", lambda: None)
     monkeypatch.setattr(gui, "save_settings", lambda _s: None)
@@ -64,7 +71,11 @@ def test_gui_window_validation_run_approval_and_redaction(
             assert key == secret
             self._emit(
                 RunEvent(
-                    "phase", Phase.PLAN, f"Planning with {secret}", {"calls_used": 1}, utc_now_iso()
+                    "phase",
+                    Phase.PLAN,
+                    f"Planning with {secret}",
+                    {"calls_used": 1, "total_tokens": 50, "estimated_cost_usd": "0.0001"},
+                    utc_now_iso(),
                 )
             )
             ok = self._approve(
@@ -79,13 +90,19 @@ def test_gui_window_validation_run_approval_and_redaction(
                 estimated_cost_usd=Decimal("0.0005"),
             )
 
-    win = gui.AgentWindow(root, engine_factory=FakeEngine)
+    sub = tk.Toplevel(tk_root)
+    sub.withdraw()
+    win = gui.AgentWindow(sub, engine_factory=FakeEngine)  # type: ignore[arg-type]
     try:
-        # Missing inputs triggers error dialog
         win.start()
         assert len(errors) == 1
 
         win._key_var.set(secret)
+        win._toggle_show_key()
+        assert str(win._key_entry["show"]) == ""
+        win._toggle_show_key()
+        assert str(win._key_entry["show"]) == "*"
+
         win._doc_var.set(str(doc_p))
         win._views_var.set(str(view_p))
         win._out_var.set(str(tmp_path))
@@ -98,10 +115,12 @@ def test_gui_window_validation_run_approval_and_redaction(
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and win._worker is not None and win._worker.is_alive():
             win.poll_events()
-            root.update()
+            sub.update()
             time.sleep(0.02)
+        if win._worker is not None:
+            win._worker.join(timeout=2.0)
         win.poll_events()
-        root.update()
+        sub.update()
 
         assert approved_calls == [True]
         assert str(win._run_btn["state"]) == "normal"
@@ -112,64 +131,45 @@ def test_gui_window_validation_run_approval_and_redaction(
     finally:
         if win._poll_job:
             try:
-                root.after_cancel(win._poll_job)
+                sub.after_cancel(win._poll_job)
             except Exception:
                 pass
-        root.destroy()
+        sub.destroy()
 
 
 def test_gui_stop_unblocks_pending_approval_without_deadlock(
+    tk_root: tk.Tk,
     tmp_path: Path,
     tiny_fixture_paths: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root = _create_hidden_tk()
     monkeypatch.setattr(gui, "load_settings", lambda: Settings())
     monkeypatch.setattr(gui, "load_key", lambda: None)
 
     doc_p, view_p = tiny_fixture_paths
-    approval_started = threading.Event()
     approval_results: list[bool] = []
 
-    class WaitingEngine:
-        def __init__(self, emit, approve) -> None:
-            self._approve = approve
-
-        def run(self, req, key, cancel):
-            approval_started.set()
-            res = self._approve(ApprovalRequest("PY_TEST", ["pytest"], tmp_path, "h1", "warning"))
-            approval_results.append(res)
-            return RunResult(
-                status=RunStatus.CANCELLED,
-                root=tmp_path,
-                reason="stopped",
-                usage=Usage(0, 0, 0),
-                estimated_cost_usd=Decimal("0"),
-            )
-
-    win = gui.AgentWindow(root, engine_factory=WaitingEngine)
+    sub = tk.Toplevel(tk_root)
+    sub.withdraw()
+    win = gui.AgentWindow(sub)  # type: ignore[arg-type]
     try:
         win._key_var.set("sk-stop-test-123456")
         win._doc_var.set(str(doc_p))
         win._views_var.set(str(view_p))
         win._out_var.set(str(tmp_path))
 
-        # Block messagebox.askyesno on a threading.Event so we can test Stop while dialog pending
-        # Instead of blocking modal, call worker approval directly then stop
         def trigger_approval() -> None:
             approved = win._worker_approve(
                 ApprovalRequest("PY_TEST", ["pytest"], tmp_path, "h", "w")
             )
             approval_results.append(approved)
 
-        # Put approval in queue without polling yet, then call stop()
         t = threading.Thread(target=trigger_approval, daemon=True)
         t.start()
         deadline = time.monotonic() + 2.0
         while win._control_queue.empty() and time.monotonic() < deadline:
             time.sleep(0.01)
 
-        # Simulate poll receiving approval & setting _pending_approval, or stop directly after
         kind, pending = win._control_queue.get_nowait()
         assert kind == "approval"
         win._pending_approval = pending
@@ -181,7 +181,7 @@ def test_gui_stop_unblocks_pending_approval_without_deadlock(
     finally:
         if win._poll_job:
             try:
-                root.after_cancel(win._poll_job)
+                sub.after_cancel(win._poll_job)
             except Exception:
                 pass
-        root.destroy()
+        sub.destroy()

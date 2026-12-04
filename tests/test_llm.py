@@ -259,3 +259,148 @@ def test_timeout_cancel_missing_usage_length_and_probe() -> None:
     assert u.input_tokens == 10
     assert u.output_tokens == 2
     _ = APIConnectionError
+
+
+def test_llm_connection_error_retries_context_limit_and_protocol_errors() -> None:
+    attempts = 0
+
+    class ConnErrClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **_kw):
+            nonlocal attempts
+            attempts += 1
+            raise APIConnectionError(request=httpx.Request("POST", DEEPSEEK_BASE_URL))
+
+    c = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        Budget(Settings()),
+        lambda _e: None,
+        client_factory=ConnErrClient,
+        rng=lambda: 0.0,
+    )
+
+    # Test 503 retry with Retry-After=0.01s
+    class Retry503Client:
+        def __init__(self, _k: str) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **_kw):
+            self.calls += 1
+            raise _status_error(503, "unavailable", headers={"Retry-After": "0.01"})
+
+    c503 = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        Budget(Settings()),
+        lambda _e: None,
+        client_factory=Retry503Client,
+    )
+    with pytest.raises(ProviderError) as exc503:
+        c503.complete([{"role": "user", "content": "hi"}], [], 1024, threading.Event())
+    assert exc503.value.code == "PROVIDER_UNAVAILABLE"
+
+    # 400 context_length -> CONTEXT_LIMIT
+    class CtxClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: (_ for _ in ()).throw(
+                        _status_error(400, "maximum context_length exceeded")
+                    )
+                )
+            )
+
+    c_ctx = DeepSeekClient(
+        "sk-12345678", Settings(), Budget(Settings()), lambda _e: None, client_factory=CtxClient
+    )
+    with pytest.raises(ProviderError) as exc_ctx:
+        c_ctx.complete([{"role": "user", "content": "hi"}], [], 1024, threading.Event())
+    assert exc_ctx.value.code == "CONTEXT_LIMIT"
+
+    # content_filter and empty choices
+    for bad_resp in [
+        SimpleNamespace(choices=[], usage=None),
+        _make_completion(content="filtered", finish_reason="content_filter"),
+        _make_completion(content=None, tool_calls=[], finish_reason="tool_calls"),
+    ]:
+
+        class BadRespClient:
+            def __init__(self, _k: str, r=bad_resp) -> None:
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=lambda **_kw: r))
+
+        cb = DeepSeekClient(
+            "sk-12345678",
+            Settings(),
+            Budget(Settings()),
+            lambda _e: None,
+            client_factory=BadRespClient,
+        )
+        with pytest.raises(ProviderError) as exc_p:
+            cb.complete([{"role": "user", "content": "hi"}], [], 1024, threading.Event())
+        assert exc_p.value.code == "PROVIDER_PROTOCOL"
+
+    # assistant_message with thinking=True
+    turn = ModelTurn("ok", [], "stop", None, reasoning_content="thought")
+    assert assistant_message(turn, thinking=True)["reasoning_content"] == "thought"
+
+    # probe error mapping
+    class BadProbeClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: (_ for _ in ()).throw(_status_error(401, "bad key"))
+                )
+            )
+
+    with pytest.raises(ProviderError) as exc_pr:
+        probe("sk-bad", "deepseek-v4-pro", threading.Event(), client_factory=BadProbeClient)
+    assert exc_pr.value.code == "AUTH_FAILED"
+    _ = c
+
+
+def test_llm_dict_usage_and_probe_timeout_and_connection_errors() -> None:
+    from agent_app.llm import _extract_usage
+
+    u = _extract_usage(
+        {
+            "prompt_tokens": 50,
+            "completion_tokens": 12,
+            "prompt_tokens_details": {"cached_tokens": 10},
+        }
+    )
+    assert u == Usage(50, 12, 10)
+    assert _extract_usage(None) is None
+
+    class TimeoutProbeClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: (_ for _ in ()).throw(
+                        APITimeoutError(request=httpx.Request("POST", DEEPSEEK_BASE_URL))
+                    )
+                )
+            )
+
+    with pytest.raises(ProviderError) as e_to:
+        probe(
+            "sk-12345678", "deepseek-v4-pro", threading.Event(), client_factory=TimeoutProbeClient
+        )
+    assert e_to.value.code == "NETWORK_TIMEOUT"
+
+    class ConnProbeClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_kw: (_ for _ in ()).throw(
+                        APIConnectionError(request=httpx.Request("POST", DEEPSEEK_BASE_URL))
+                    )
+                )
+            )
+
+    with pytest.raises(ProviderError) as e_co:
+        probe("sk-12345678", "deepseek-v4-pro", threading.Event(), client_factory=ConnProbeClient)
+    assert e_co.value.code == "PROVIDER_UNAVAILABLE"

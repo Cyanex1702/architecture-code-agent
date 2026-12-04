@@ -159,3 +159,94 @@ def test_artifact_checks_and_verifier_invalidation(
     assert "CMD-003" in report_txt
     assert (ws.meta / "manifest.json").is_file()
     assert (ws.meta / "verification.json").is_file()
+
+
+def test_verify_rejects_stub_source_noop_test_and_other_stack(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    arch = preprocess(doc_p.read_text(encoding="utf-8"), view_p.read_text(encoding="utf-8"))
+    ws = Workspace.create(tmp_path)
+    store = PlanStore(ws, arch)
+    plan = _valid_plan_for_tiny()
+    plan["stack"] = "other"
+    plan["verification_recipes"] = []
+    store.replace(plan, 0)
+
+    # Stub source, noop test, incomplete README, missing req in traceability
+    ws.atomic_write("README.md", "# Just title\n", create_only=True)
+    ws.atomic_write("Dockerfile", "FROM scratch\n", create_only=True)
+    ws.atomic_write("requirements.txt", "pytest==9.2.0\n", create_only=True)
+    ws.atomic_write("app.py", "# TODO implement\npass\n", create_only=True)
+    ws.atomic_write("tests/test_app.py", "def test_noop():\n    x = 1\n", create_only=True)
+    ws.atomic_write("docs/traceability.csv", "ID\nFR-1\n", create_only=True)
+    ws.atomic_write("docs/architecture-decisions.md", "# D\n", create_only=True)
+
+    issues = check_artifacts(ws, store.get())
+    codes = {i["code"] for i in issues}
+    assert "INCOMPLETE_README" in codes
+    assert "STUB_SOURCE" in codes
+    assert "NOOP_TEST" in codes
+    assert "TRACEABILITY_MISSING" in codes
+
+    verifier = Verifier(ws, store)
+    ev = verifier.evaluate()
+    assert any("Stack 'other'" in b for b in ev["blocking_reasons"])
+
+    # Node test pass count parsing
+    ws2 = Workspace.create(tmp_path)
+    store2 = PlanStore(ws2, arch)
+    node_plan = _valid_plan_for_tiny()
+    node_plan["stack"] = "node"
+    node_plan["manifest_path"] = "package.json"
+    node_plan["verification_recipes"] = ["NODE_INSTALL", "NODE_TEST"]
+    for f in node_plan["files"]:
+        if f["path"] == "requirements.txt":
+            f["path"] = "package.json"
+    store2.replace(node_plan, 0)
+    ws2.atomic_write("README.md", "# N\nRun: node\nTest: node --test\n", create_only=True)
+    ws2.atomic_write("Dockerfile", "FROM node:20\n", create_only=True)
+    p_sha = ws2.atomic_write(
+        "package.json", '{"name":"x","scripts":{"test":"node --test"}}', create_only=True
+    )
+    ws2.atomic_write("app.py", "def ok(): return 1\n", create_only=True)
+    ws2.atomic_write("tests/test_app.py", "def test_ok(): assert True\n", create_only=True)
+    ws2.atomic_write("docs/traceability.csv", "FR-1,ASR-1\n", create_only=True)
+    ws2.atomic_write("docs/architecture-decisions.md", "# D\n", create_only=True)
+    store2.update_todo("TODO-1", "done", ["app.py"], 1)
+    store2.update_todo("TODO-2", "done", ["tests/test_app.py"], 2)
+
+    v2 = Verifier(ws2, store2)
+    h2 = ws2.snapshot()["manifest_hash"]
+    v2.record(
+        CommandResult(
+            Recipe.NODE_INSTALL.value,
+            ["npm", "ci"],
+            0,
+            10,
+            "",
+            "",
+            False,
+            False,
+            False,
+            h2,
+            "CMD-1",
+            p_sha,
+        )
+    )
+    v2.record(
+        CommandResult(
+            Recipe.NODE_TEST.value,
+            ["npm", "test"],
+            0,
+            10,
+            "# pass 3\n",
+            "",
+            False,
+            False,
+            False,
+            h2,
+            "CMD-2",
+        )
+    )
+    assert v2.is_success() is True

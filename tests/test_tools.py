@@ -203,3 +203,190 @@ def test_registry_read_arch_read_source_and_finish_phase(
     assert reg.completion_candidate() == {"phase": "PLAN", "summary": "Ready", "blockers": []}
     reg.reset_completion_candidate()
     assert reg.completion_candidate() is None
+
+
+def test_file_tools_and_registry_error_branches(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+    ws = Workspace.create(tmp_path)
+    plan = PlanStore(ws, arch)
+    budget = _FakeBudget()
+    recorded: list[object] = []
+
+    class _FakeRunner:
+        def __init__(self) -> None:
+            self.mode = "ok"
+
+        def run(self, recipe: str, _timeout: int):
+            from agent_app.runner import CommandResult
+
+            if self.mode == "skipped":
+                return CommandResult(
+                    recipe, [recipe], -1, 1, "", "denied", False, False, True, "h1", "CMD-1"
+                )
+            if self.mode == "timeout":
+                return CommandResult(
+                    recipe, [recipe], -1, 1, "", "timeout", True, False, False, "h1", "CMD-2"
+                )
+            if self.mode == "fail":
+                return CommandResult(
+                    recipe, [recipe], 1, 1, "1 failed", "", False, False, False, "h1", "CMD-3"
+                )
+            if self.mode == "cancel":
+                return CommandResult(
+                    recipe, [recipe], -1, 1, "", "", False, True, False, "h1", "CMD-4"
+                )
+            return CommandResult(
+                recipe, [recipe], 0, 1, "1 passed", "", False, False, False, "h1", "CMD-5"
+            )
+
+    runner = _FakeRunner()
+    reg = ToolRegistry(
+        workspace=ws,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=plan,
+        runner=runner,
+        budget=budget,
+        cancel=threading.Event(),
+        record_command=recorded.append,
+    )
+
+    # list_dir missing / file not dir
+    assert list_dir(ws, "missing", 1, 0, 10).code == "NOT_FOUND"
+    ws.atomic_write("dup.py", "aaa\naaa\n", create_only=True)
+    assert list_dir(ws, "dup.py", 1, 0, 10).code == "INVALID_ARGS"
+
+    # read_file missing / start_line > total / invalid utf8
+    assert read_file(ws, "nope.py", 1, 10).code == "NOT_FOUND"
+    assert read_file(ws, "dup.py", 99, 10).code == "INVALID_ARGS"
+    (ws.project / "bad.txt").write_bytes(b"\xff\xfe\xfd")
+    assert read_file(ws, "bad.txt", 1, 10).code == "PATH_DENIED"
+
+    # edit_file duplicate match & stale hash
+    dup_sha = read_file(ws, "dup.py", 1, 10).data["sha256"]
+    assert edit_file(ws, "dup.py", "aaa", "bbb", dup_sha).code == "AMBIGUOUS_EDIT"
+    assert (
+        reg.dispatch(
+            ToolCall(
+                "e1",
+                "edit_file",
+                json.dumps(
+                    {"path": "dup.py", "old": "aaa", "new": "aaa", "expected_sha256": dup_sha}
+                ),
+            ),
+            Phase.GENERATE,
+        ).code
+        == "INVALID_ARGS"
+    )
+    assert (
+        reg.dispatch(
+            ToolCall(
+                "e2",
+                "edit_file",
+                json.dumps(
+                    {"path": "dup.py", "old": "aaa", "new": "bbb", "expected_sha256": "0" * 64}
+                ),
+            ),
+            Phase.GENERATE,
+        ).code
+        == "STALE_HASH"
+    )
+
+    # Oversized arguments (>512 KiB)
+    huge_args = '{"path":"a.py","content":"' + ("x" * (520 * 1024)) + '","expected_sha256":null}'
+    assert (
+        reg.dispatch(ToolCall("big", "write_file", huge_args), Phase.GENERATE).code
+        == "INVALID_ARGS"
+    )
+
+    # finish_phase wrong phase
+    assert (
+        reg.dispatch(
+            ToolCall(
+                "fp",
+                "finish_phase",
+                json.dumps({"phase": "VERIFY", "summary": "x", "blockers": []}),
+            ),
+            Phase.PLAN,
+        ).code
+        == "PHASE_DENIED"
+    )
+
+    # run_command branches in VERIFY
+    for mode, expected_code in [
+        ("skipped", "EXEC_DENIED"),
+        ("timeout", "EXEC_TIMEOUT"),
+        ("fail", "TEST_FAILED"),
+        ("ok", "OK"),
+    ]:
+        runner.mode = mode
+        r = reg.dispatch(
+            ToolCall(
+                f"rc_{mode}",
+                "run_command",
+                json.dumps({"recipe": "PY_TEST", "timeout_seconds": 10}),
+            ),
+            Phase.VERIFY,
+        )
+        assert r.code == expected_code
+    assert len(recorded) == 4
+
+
+def test_registry_summarizes_oversized_architecture_item_and_line_too_large(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+    # Inject a large artifact (>25 KiB raw) so read_architecture exercises _summarize_item
+    arch["artifacts"].append(
+        {
+            "id": "A-999",
+            "kind": "other",
+            "language": "text",
+            "raw": "x" * 26_000,
+            "sha256": "a" * 64,
+            "declared_paths": [],
+            "source_refs": [{"source_id": "documentation", "start_line": 1, "end_line": 1}],
+        }
+    )
+    ws = Workspace.create(tmp_path)
+    plan = PlanStore(ws, arch)
+    reg = ToolRegistry(
+        workspace=ws,
+        architecture=arch,
+        sources={"documentation": "y" * 26_000, "views": view_text},
+        plan=plan,
+        runner=None,
+        budget=_FakeBudget(),
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+    )
+    res_arch = reg.dispatch(
+        ToolCall(
+            "ra1",
+            "read_architecture",
+            json.dumps({"section": "artifacts", "offset": 0, "limit": 10}),
+        ),
+        Phase.PLAN,
+    )
+    assert res_arch.ok
+    assert "raw" in res_arch.data["truncated_fields"]
+
+    # Oversized single line in read_source -> LINE_TOO_LARGE
+    res_src = reg.dispatch(
+        ToolCall(
+            "rs1",
+            "read_source",
+            json.dumps({"source_id": "documentation", "start_line": 1, "max_lines": 5}),
+        ),
+        Phase.PLAN,
+    )
+    assert not res_src.ok
+    assert res_src.code == "LINE_TOO_LARGE"

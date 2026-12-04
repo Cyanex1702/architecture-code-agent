@@ -179,3 +179,68 @@ def test_runner_timeout_and_cancel_with_real_benign_process(tmp_path: Path) -> N
     t.join(timeout=2.0)
     assert res_c.cancelled is True
     _ = os.environ
+
+
+def test_runner_node_recipes_and_validation_errors(tmp_path: Path) -> None:
+    ws = Workspace.create(tmp_path)
+    ext_node = tmp_path / "ext_node" / "node.exe"
+    ext_node.parent.mkdir(parents=True)
+    ext_node.write_text("", encoding="utf-8")
+    npm_cli = ext_node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    npm_cli.parent.mkdir(parents=True)
+    npm_cli.write_text("", encoding="utf-8")
+
+    class OkProc:
+        def __init__(self, argv, **_kw) -> None:
+            self.argv = argv
+            self.pid = 0
+            self.stdout = io.BytesIO(b"pass 3\n")
+            self.stderr = io.BytesIO(b"")
+
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    runner = _make_runner(ws, node_exe=ext_node, npm_cli=npm_cli, popen_factory=OkProc)
+    assert {
+        Recipe.NODE_LOCK.value,
+        Recipe.NODE_INSTALL.value,
+        Recipe.NODE_TEST.value,
+    }.issubset(set(runner.available_recipes()))
+
+    # Unknown recipe rejected
+    with pytest.raises(PolicyError):
+        runner.run("UNKNOWN_RECIPE", 10)
+
+    # NODE_LOCK / NODE_TEST fail before package.json exists
+    with pytest.raises(PolicyError):
+        runner.run(Recipe.NODE_LOCK.value, 10)
+
+    # Unsafe npm dep rejected
+    ws.atomic_write(
+        "package.json",
+        (
+            '{"name":"x","dependencies":{"bad":"git+https://evil/repo.git"},'
+            '"scripts":{"test":"node --test"}}'
+        ),
+        create_only=True,
+    )
+    with pytest.raises(PolicyError) as exc_dep:
+        runner.run(Recipe.NODE_LOCK.value, 10)
+    assert exc_dep.value.code == "POLICY_DENIED"
+
+    # Valid package.json + lock + test
+    p_sha = ws.snapshot()["files"]["package.json"]["sha256"]
+    ws.atomic_write(
+        "package.json",
+        '{"name":"x","dependencies":{},"scripts":{"test":"node --test"}}',
+        expected_sha256=p_sha,
+    )
+    assert runner.run(Recipe.NODE_LOCK.value, 30).exit_code == 0
+    with pytest.raises(PolicyError):  # missing package-lock.json
+        runner.run(Recipe.NODE_INSTALL.value, 30)
+    ws.atomic_write("package-lock.json", '{"lockfileVersion":3}\n', create_only=True)
+    assert runner.run(Recipe.NODE_INSTALL.value, 30).exit_code == 0
+    assert runner.run(Recipe.NODE_TEST.value, 30).exit_code == 0
