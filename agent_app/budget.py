@@ -63,6 +63,7 @@ class Budget:
         self._reserved_tokens = 0
         self._reserved_cost_usd = Decimal("0")
         self._estimated_fallback_calls = 0
+        self._cancelled_unknown_calls = 0
 
     @property
     def calls_used(self) -> int:
@@ -79,6 +80,10 @@ class Budget:
     @property
     def estimated_cost_usd(self) -> Decimal:
         return self._estimated_cost_usd
+
+    @property
+    def cancelled_unknown_calls(self) -> int:
+        return self._cancelled_unknown_calls
 
     def usage(self) -> Usage:
         return Usage(
@@ -201,6 +206,7 @@ class Budget:
         usage: Usage | None,
         *,
         charge_estimate: bool = True,
+        cancelled_unknown: bool = False,
     ) -> None:
         """Settle a reservation with actual usage or optional timeout/missing-usage estimate."""
         if reservation.settled:
@@ -214,6 +220,10 @@ class Budget:
         )
 
         if usage is None:
+            if cancelled_unknown:
+                self._estimated_fallback_calls += 1
+                self._cancelled_unknown_calls += 1
+                return
             if not charge_estimate:
                 return
             self._estimated_fallback_calls += 1
@@ -248,4 +258,5 @@ class Budget:
             "estimated_cost_usd": str(self._estimated_cost_usd.quantize(Decimal("0.000001"))),
             "max_cost_usd": str(self._settings.max_cost_usd),
             "estimated_fallback_calls": self._estimated_fallback_calls,
+            "cancelled_unknown_calls": self._cancelled_unknown_calls,
         }

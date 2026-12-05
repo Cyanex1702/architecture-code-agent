@@ -605,6 +605,7 @@ class AgentEngine:
                     "estimated_cost_usd": str(
                         budget.estimated_cost_usd.quantize(Decimal("0.000001"))
                     ),
+                    "cancelled_unknown_calls": budget.cancelled_unknown_calls,
                 },
             )
             sink.close()

@@ -116,6 +116,13 @@ def write_report(
             f"- Estimated Cost (USD, conservative peak rate `{budget.get('price_version', '')}`): "
             f"${budget.get('estimated_cost_usd', '0')} / ${budget.get('max_cost_usd', '0')}"
         )
+        cancelled_unknown = int(budget.get("cancelled_unknown_calls", 0) or 0)
+        if cancelled_unknown > 0:
+            noun = "call" if cancelled_unknown == 1 else "calls"
+            lines.append(
+                f"- Cancelled In-Flight Requests: cost of {cancelled_unknown} cancelled "
+                f"{noun} unknown (request sent before cancellation)."
+            )
 
     lines.extend(["", "## Generated Project Tree", "```text", manifest["tree"], "```"])
 

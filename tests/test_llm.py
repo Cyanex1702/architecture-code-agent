@@ -436,10 +436,16 @@ def test_failed_http_calls_charge_zero_tokens_and_hung_server_cancels_fast() -> 
     port = srv.getsockname()[1]
     accepted: list[socket.socket] = []
 
+    cancel = threading.Event()
+    cancel_at: list[float] = []
+
     def accept_and_hang() -> None:
         try:
             conn, _ = srv.accept()
             accepted.append(conn)
+            time.sleep(0.1)
+            cancel_at.append(time.monotonic())
+            cancel.set()
             time.sleep(10)
         except OSError:
             pass
@@ -459,21 +465,24 @@ def test_failed_http_calls_charge_zero_tokens_and_hung_server_cancels_fast() -> 
             http_client=httpx.Client(trust_env=False, timeout=t_out),
         )
 
-    cancel = threading.Event()
-    threading.Timer(0.15, cancel.set).start()
-    t0 = time.monotonic()
+    hung_budget = Budget(Settings())
     client = DeepSeekClient(
         "sk-12345678",
         Settings(),
-        Budget(Settings()),
+        hung_budget,
         lambda _e: None,
         client_factory=hung_factory,
     )
     try:
         with pytest.raises(Cancelled):
             client.complete([{"role": "user", "content": "hi"}], [], 512, cancel)
-        elapsed = time.monotonic() - t0
+        assert cancel_at, "Server never accepted request before cancellation"
+        elapsed = time.monotonic() - cancel_at[0]
         assert elapsed < 1.5, f"Cancellation took too long: {elapsed:.2f}s"
+        # V2-8: cancelled in-flight call must record unknown provider cost
+        snap = hung_budget.snapshot()
+        assert snap["estimated_fallback_calls"] == 1
+        assert snap["cancelled_unknown_calls"] == 1
     finally:
         for conn in accepted:
             try:

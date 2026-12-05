@@ -176,6 +176,7 @@ class AgentWindow:
         self._calls_used = 0
         self._total_tokens = 0
         self._est_cost = Decimal("0")
+        self._cancelled_unknown_calls = 0
 
         self._root.title("Architecture Code Agent")
         self._root.minsize(960, 640)
@@ -461,9 +462,13 @@ class AgentWindow:
             self._log_text.see("end")
 
     def _update_status(self, status_label: str) -> None:
+        extra = ""
+        if self._cancelled_unknown_calls > 0:
+            noun = "call" if self._cancelled_unknown_calls == 1 else "calls"
+            extra = f"  (cost of {self._cancelled_unknown_calls} cancelled {noun} unknown)"
         self._status_var.set(
             f"Status: {status_label}  Calls: {self._calls_used}/{self._settings.max_calls}  "
-            f"Tokens: {self._total_tokens}  Estimated cost: ${self._est_cost:.4f}"
+            f"Tokens: {self._total_tokens}  Estimated cost: ${self._est_cost:.4f}{extra}"
         )
 
     def _highlight_phase(self, active: Phase) -> None:
@@ -526,6 +531,7 @@ class AgentWindow:
         self._calls_used = 0
         self._total_tokens = 0
         self._est_cost = Decimal("0")
+        self._cancelled_unknown_calls = 0
         self._last_run_root = None
         self._set_running_ui(True)
         self._update_status("Running")
@@ -584,6 +590,8 @@ class AgentWindow:
                     self._est_cost = Decimal(str(ev.data["estimated_cost_usd"]))
                 except InvalidOperation:
                     pass
+            if "cancelled_unknown_calls" in ev.data:
+                self._cancelled_unknown_calls = int(ev.data["cancelled_unknown_calls"])
             self._update_status("Stopping..." if self._cancel.is_set() else "Running")
 
         while True:

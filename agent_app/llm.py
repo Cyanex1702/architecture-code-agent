@@ -279,7 +279,9 @@ class DeepSeekClient:
                     self.close,
                 )
             except Cancelled:
-                self._budget.settle(reservation, None, charge_estimate=False)
+                self._budget.settle(
+                    reservation, None, charge_estimate=False, cancelled_unknown=True
+                )
                 raise
             except APITimeoutError as exc:
                 self._budget.settle(reservation, None, charge_estimate=True)

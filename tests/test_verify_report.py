@@ -151,12 +151,18 @@ def test_artifact_checks_and_verifier_invalidation(
         arch,
         store.get(),
         ev_after_req,
-        {"calls_used": 3, "max_calls": 60, "estimated_cost_usd": str(Decimal("0.01"))},
+        {
+            "calls_used": 3,
+            "max_calls": 60,
+            "estimated_cost_usd": str(Decimal("0.01")),
+            "cancelled_unknown_calls": 1,
+        },
     )
     assert report_path.is_file()
     report_txt = report_path.read_text(encoding="utf-8")
     assert "PARTIAL" in report_txt
     assert "CMD-003" in report_txt
+    assert "cost of 1 cancelled call unknown" in report_txt
     assert (ws.meta / "manifest.json").is_file()
     assert (ws.meta / "verification.json").is_file()
 
