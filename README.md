@@ -2,7 +2,7 @@
 
 A Windows desktop coding agent that turns architectural Markdown and PlantUML documents into a runnable, tested software repository via the official DeepSeek `deepseek-v4-pro` API.
 
-> **Status Note:** All offline unit/integration suites (`132 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution and a separate Python-free clean-VM double-click test remain pending manual verification with an author API key (see [docs/acceptance.md](docs/acceptance.md)).
+> **Status Note:** All offline unit/integration suites (`135 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution (with a generated Space Fractions repository) and a separate Python-free clean-VM double-click test remain pending manual verification with an author API key (see [docs/acceptance.md](docs/acceptance.md)).
 
 ![Architecture Code Agent Windows Desktop GUI](docs/assets/gui-screenshot.png)
 
@@ -11,8 +11,8 @@ A Windows desktop coding agent that turns architectural Markdown and PlantUML do
 ## 1. Quick Start (Windows Executable)
 
 1. Download or build `dist\ArchitectureCodeAgent.exe` (Windows 10/11 x64; no Python installation required to launch the desktop GUI and generate code).
-   - **Latest verified build:** `21,832,612` bytes
-   - **SHA256:** `F1A10DA1D563AA2778DEFDA4CBC75ED88AFE3A404465D9C18CFE79209EBF8D77`
+   - **Latest verified build:** `21,838,219` bytes
+   - **SHA256:** `DE389191F0EF03472E94F498F48CD39EFA60E06FDD30CC774DD6AACBF57679E6`
    - **SmartScreen notice:** The executable is unsigned; Windows SmartScreen may warn on first launch. Always verify the SHA256 checksum before running.
 2. Double-click `ArchitectureCodeAgent.exe` to open the desktop window.
 3. Enter your DeepSeek API key (`deepseek-v4-pro` required; optionally enable **Remember securely on this Windows account** to store it using Windows DPAPI).
@@ -128,10 +128,10 @@ See [docs/security.md](docs/security.md) for the complete threat model. Key boun
 
 - **Offline Test Suite & Coverage (verified on Windows 11 x64, Python 3.11.5):**
   - `.\.venv\Scripts\python.exe -m ruff check .` -> `All checks passed!` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `51 files already formatted` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`132 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **85% overall branch+statement coverage** (`preprocess.py` 93%, `plantuml.py` 90%, `verify.py` 90%, `context.py` 90%, `budget.py` 89%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%, `report.py` 98%).
+  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `50 files already formatted` (exit `0`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`135 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`preprocess.py` 93%, `plantuml.py` 91%, `budget.py` 90%, `verify.py` 90%, `context.py` 90%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%, `report.py` 98%).
 - **Windows Build & Smoke Test:**
-  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,832,612` bytes, SHA256 `F1A10DA1D563AA2778DEFDA4CBC75ED88AFE3A404465D9C18CFE79209EBF8D77`, verified zero bundled `_pytest` modules).
+  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,838,219` bytes, SHA256 `DE389191F0EF03472E94F498F48CD39EFA60E06FDD30CC774DD6AACBF57679E6`, verified zero bundled `_pytest` modules).
   - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.1.0", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
 - **CI Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) and [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) pinned to exact commit SHAs.
 - **Fallback Status:** Not used; the primary Windows onefile desktop `.exe` built and passed self-test.
