@@ -112,10 +112,19 @@ def write_report(
             f"(cached={budget.get('cached_input_tokens', 0)}), "
             f"output={budget.get('output_tokens', 0)}, total={budget.get('total_tokens', 0)}"
         )
-        lines.append(
-            f"- Estimated Cost (USD, conservative peak rate `{budget.get('price_version', '')}`): "
-            f"${budget.get('estimated_cost_usd', '0')} / ${budget.get('max_cost_usd', '0')}"
+        rep_prov = str(
+            (settings_summary or {}).get("provider") or budget.get("provider") or "deepseek"
         )
+        if rep_prov == "ollama":
+            lines.append("- Cost: cost: $0 (local)")
+        elif rep_prov != "deepseek":
+            lines.append("- Cost: cost: unknown (non-DeepSeek provider)")
+        else:
+            pver = budget.get("price_version", "")
+            lines.append(
+                f"- Estimated Cost (USD, conservative peak rate `{pver}`): "
+                f"${budget.get('estimated_cost_usd', '0')} / ${budget.get('max_cost_usd', '0')}"
+            )
         cancelled_unknown = int(budget.get("cancelled_unknown_calls", 0) or 0)
         if cancelled_unknown > 0:
             noun = "call" if cancelled_unknown == 1 else "calls"

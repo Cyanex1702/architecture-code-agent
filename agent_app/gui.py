@@ -599,9 +599,16 @@ class AgentWindow:
         if self._cancelled_unknown_calls > 0:
             noun = "call" if self._cancelled_unknown_calls == 1 else "calls"
             extra = f"  (cost of {self._cancelled_unknown_calls} cancelled {noun} unknown)"
+        prov = self._current_provider()
+        if prov == "ollama":
+            cost_str = "cost: $0 (local)"
+        elif prov != "deepseek":
+            cost_str = "cost: unknown (non-DeepSeek provider)"
+        else:
+            cost_str = f"Estimated cost: ${self._est_cost:.4f}"
         self._status_var.set(
             f"Status: {status_label}  Calls: {self._calls_used}/{self._settings.max_calls}  "
-            f"Tokens: {self._total_tokens}  Estimated cost: ${self._est_cost:.4f}{extra}"
+            f"Tokens: {self._total_tokens}  {cost_str}{extra}"
         )
 
     def _highlight_phase(self, active: Phase) -> None:

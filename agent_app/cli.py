@@ -350,6 +350,13 @@ def main(
             if is_main and prev_handler is not None:
                 signal.signal(signal.SIGINT, prev_handler)
 
+        if settings.provider == "ollama":
+            cost_disp = "cost: $0 (local)"
+        elif settings.provider != "deepseek":
+            cost_disp = "cost: unknown (non-DeepSeek provider)"
+        else:
+            cost_disp = f"${result.estimated_cost_usd}"
+
         print(
             json.dumps(
                 {
@@ -357,6 +364,7 @@ def main(
                     "root": str(result.root) if result.root else None,
                     "reason": redactor.clean_str(result.reason),
                     "estimated_cost_usd": str(result.estimated_cost_usd),
+                    "cost": cost_disp,
                 }
             )
         )

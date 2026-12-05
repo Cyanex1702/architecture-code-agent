@@ -132,7 +132,10 @@ class Budget:
                 "BUDGET_EXCEEDED",
                 f"Token cap ({self._settings.max_tokens}) reached.",
             )
-        if self._estimated_cost_usd + self._reserved_cost_usd >= self._settings.max_cost_usd:
+        if (
+            self._settings.provider == "deepseek"
+            and self._estimated_cost_usd + self._reserved_cost_usd >= self._settings.max_cost_usd
+        ):
             raise BudgetError(
                 "BUDGET_EXCEEDED",
                 f"Estimated cost cap (${self._settings.max_cost_usd}) reached.",
@@ -172,24 +175,29 @@ class Budget:
             )
 
         capped_output = min(output_tokens, self._settings.output_tokens, avail_for_output)
-        rem_cost = self._settings.max_cost_usd - (
-            self._estimated_cost_usd + self._reserved_cost_usd
-        )
-        input_cost = _cost_usd(input_tokens, 0, 0)
-        if input_cost >= rem_cost:
-            raise BudgetError("BUDGET_EXCEEDED", "Remaining USD budget cannot cover input tokens.")
-
-        max_output_by_cost = int(
-            ((rem_cost - input_cost) * MILLION / PEAK_OUTPUT_USD_PER_M).to_integral_value()
-        )
-        capped_output = min(capped_output, max_output_by_cost)
-        if capped_output < MIN_USEFUL_OUTPUT_TOKENS:
-            raise BudgetError(
-                "BUDGET_EXCEEDED",
-                "Remaining USD budget leaves fewer than 512 output tokens.",
+        if self._settings.provider == "deepseek":
+            rem_cost = self._settings.max_cost_usd - (
+                self._estimated_cost_usd + self._reserved_cost_usd
             )
+            input_cost = _cost_usd(input_tokens, 0, 0)
+            if input_cost >= rem_cost:
+                raise BudgetError(
+                    "BUDGET_EXCEEDED", "Remaining USD budget cannot cover input tokens."
+                )
 
-        est_cost = _cost_usd(input_tokens, capped_output, 0)
+            max_output_by_cost = int(
+                ((rem_cost - input_cost) * MILLION / PEAK_OUTPUT_USD_PER_M).to_integral_value()
+            )
+            capped_output = min(capped_output, max_output_by_cost)
+            if capped_output < MIN_USEFUL_OUTPUT_TOKENS:
+                raise BudgetError(
+                    "BUDGET_EXCEEDED",
+                    "Remaining USD budget leaves fewer than 512 output tokens.",
+                )
+            est_cost = _cost_usd(input_tokens, capped_output, 0)
+        else:
+            est_cost = Decimal("0")
+
         self._calls_used += 1
         self._reserved_tokens += input_tokens + capped_output
         self._reserved_cost_usd += est_cost
@@ -229,7 +237,8 @@ class Budget:
             self._estimated_fallback_calls += 1
             self._input_tokens += reservation.input_tokens
             self._output_tokens += reservation.output_tokens
-            self._estimated_cost_usd += reservation.estimated_cost_usd
+            if self._settings.provider == "deepseek":
+                self._estimated_cost_usd += reservation.estimated_cost_usd
             return
 
         inp = max(0, int(usage.input_tokens))
@@ -238,12 +247,22 @@ class Budget:
         self._input_tokens += inp
         self._output_tokens += out
         self._cached_input_tokens += min(cached, inp)
-        self._estimated_cost_usd += _cost_usd(inp, out, cached)
+        if self._settings.provider == "deepseek":
+            self._estimated_cost_usd += _cost_usd(inp, out, cached)
+
+    def cost_display(self) -> str:
+        """Return human-readable cost display string per provider rules."""
+        if self._settings.provider == "ollama":
+            return "cost: $0 (local)"
+        if self._settings.provider != "deepseek":
+            return "cost: unknown (non-DeepSeek provider)"
+        return f"${self._estimated_cost_usd.quantize(Decimal('0.000001'))}"
 
     def snapshot(self) -> Json:
         """Return redacted-safe serializable budget usage snapshot."""
         return {
-            "price_version": PRICE_VERSION,
+            "provider": self._settings.provider,
+            "price_version": PRICE_VERSION if self._settings.provider == "deepseek" else "n/a",
             "calls_used": self._calls_used,
             "max_calls": self._settings.max_calls,
             "tools_used": self._tools_used,
@@ -256,6 +275,7 @@ class Budget:
             "total_tokens": self.total_tokens,
             "max_tokens": self._settings.max_tokens,
             "estimated_cost_usd": str(self._estimated_cost_usd.quantize(Decimal("0.000001"))),
+            "cost_display": self.cost_display(),
             "max_cost_usd": str(self._settings.max_cost_usd),
             "estimated_fallback_calls": self._estimated_fallback_calls,
             "cancelled_unknown_calls": self._cancelled_unknown_calls,
