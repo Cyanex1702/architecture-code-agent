@@ -133,9 +133,12 @@ def write_report(
             (settings_summary or {}).get("provider") or budget.get("provider") or "deepseek"
         )
         if rep_prov == "ollama":
-            lines.append("- Cost: cost: $0 (local)")
+            lines.append("- Cost: $0 (local)")
         elif rep_prov != "deepseek":
-            lines.append("- Cost: cost: unknown (non-DeepSeek provider)")
+            lines.append(
+                "- Cost: unknown (non-DeepSeek provider; USD cap not enforced, "
+                "bounded by token/call/time limits)"
+            )
         else:
             pver = budget.get("price_version", "")
             lines.append(

@@ -605,7 +605,8 @@ def test_cli_simulated_server_via_base_url_records_report_headers_and_redacts_ke
         assert "- **Model:** `qwen2.5-coder`" in rep_txt
         assert "- official_submission_run: false" in rep_txt
         assert "PARTIAL (testing mode: ollama / qwen2.5-coder)" in rep_txt
-        assert "cost: $0 (local)" in rep_txt
+        assert "- Cost: $0 (local)" in rep_txt
+        assert "Cost: cost:" not in rep_txt
         assert "total=630" in rep_txt  # 6 turns * (80 + 25) tokens recorded
 
         # 2. Custom provider with secret API key -> unknown cost + zero secret leakage
@@ -642,7 +643,9 @@ def test_cli_simulated_server_via_base_url_records_report_headers_and_redacts_ke
         events_txt2 = (run_root2 / ".agent" / "events.jsonl").read_text(encoding="utf-8")
         assert custom_secret not in rep_txt2
         assert custom_secret not in events_txt2
-        assert "cost: unknown (non-DeepSeek provider)" in rep_txt2
+        assert "- Cost: unknown (non-DeepSeek provider" in rep_txt2
+        assert "USD cap not enforced" in rep_txt2
+        assert "Cost: cost:" not in rep_txt2
         assert "- official_submission_run: false" in rep_txt2
     finally:
         srv.shutdown()

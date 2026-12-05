@@ -282,6 +282,7 @@ def test_gui_provider_dropdown_defaults_presets_and_testing_warning(
         assert win._base_url_var.get() == ""
         assert "cost: unknown (non-DeepSeek provider)" in win._status_var.get()
         assert "Testing mode: not using deepseek-v4-pro" in win._testing_warn_var.get()
+        assert "USD cost cap is not enforced" in win._testing_warn_var.get()
 
         # Switching back to DeepSeek restores official defaults and clears warning
         win.set_provider("deepseek")

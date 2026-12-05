@@ -399,7 +399,10 @@ class AgentWindow:
             prov == "deepseek" and mdl == REQUIRED_MODEL and burl.rstrip("/") == DEEPSEEK_BASE_URL
         )
         if not official:
-            self._testing_warn_var.set(TESTING_MODE_WARNING)
+            warn_msg = TESTING_MODE_WARNING
+            if prov in ("openrouter", "custom"):
+                warn_msg += " USD cost cap is not enforced (token/call/time caps still apply)."
+            self._testing_warn_var.set(warn_msg)
             self._testing_warn_lbl.grid()
         else:
             self._testing_warn_var.set("")
