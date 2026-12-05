@@ -36,9 +36,23 @@ class RunStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+OLLAMA_BASE_URL = "http://localhost:11434/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+VALID_PROVIDERS = ("deepseek", "ollama", "openrouter", "custom")
+PROVIDER_PRESETS: dict[str, str] = {
+    "deepseek": DEEPSEEK_BASE_URL,
+    "ollama": OLLAMA_BASE_URL,
+    "openrouter": OPENROUTER_BASE_URL,
+    "custom": "",
+}
+OLLAMA_DUMMY_KEY = "ollama"
+_UNSET_STR: Any = object()
+
+
 @dataclass(slots=True)
 class Settings:
-    model: str = "deepseek-v4-pro"
+    model: str = _UNSET_STR
     max_calls: int = 60
     max_tools: int = 180
     max_seconds: int = 1200
@@ -46,6 +60,16 @@ class Settings:
     max_cost_usd: Decimal = field(default_factory=lambda: Decimal("3.00"))
     context_tokens: int = 48_000
     output_tokens: int = 8_192
+    provider: str = "deepseek"
+    base_url: str = _UNSET_STR
+
+    def __post_init__(self) -> None:
+        if not self.provider:
+            self.provider = "deepseek"
+        if self.base_url is _UNSET_STR:
+            self.base_url = PROVIDER_PRESETS.get(self.provider, "")
+        if self.model is _UNSET_STR:
+            self.model = "deepseek-v4-pro" if self.provider == "deepseek" else ""
 
 
 @dataclass(slots=True)

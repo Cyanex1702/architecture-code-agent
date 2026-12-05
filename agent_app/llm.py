@@ -14,6 +14,7 @@ from .budget import Budget
 from .context import assistant_message_from_turn, tool_message_from_result
 from .errors import Cancelled, ProviderError, check_cancel
 from .models import (
+    DEEPSEEK_BASE_URL,
     Cancel,
     Emit,
     Json,
@@ -28,7 +29,6 @@ from .models import (
     utc_now_iso,
 )
 
-DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 MAX_RETRY_ATTEMPTS = 3
 MAX_RETRY_AFTER_SECONDS = 30.0
 _TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
@@ -57,10 +57,10 @@ def tool_message(call: ToolCall, result: ToolResult) -> Json:
     return tool_message_from_result(call, result)
 
 
-def _build_openai_client(key: str) -> OpenAI:
+def _build_openai_client(key: str, base_url: str = DEEPSEEK_BASE_URL) -> OpenAI:
     return OpenAI(
         api_key=key,
-        base_url=DEEPSEEK_BASE_URL,
+        base_url=base_url,
         max_retries=0,
         timeout=httpx.Timeout(60.0, connect=10.0, write=15.0, pool=10.0),
     )
@@ -237,7 +237,11 @@ class DeepSeekClient:
         self._budget = budget
         self._emit = emit
         self._rng = rng
-        self._client = (client_factory or _build_openai_client)(key)
+        self._client = (
+            client_factory(key)
+            if client_factory is not None
+            else _build_openai_client(key, settings.base_url)
+        )
 
     def close(self) -> None:
         close_fn = getattr(self._client, "close", None)
@@ -266,8 +270,9 @@ class DeepSeekClient:
                 "messages": messages,
                 "max_tokens": reservation.output_tokens,
                 "stream": False,
-                "extra_body": {"thinking": {"type": "disabled"}},
             }
+            if self._settings.provider == "deepseek":
+                kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
             if tools:
                 kwargs["tools"] = tools
                 kwargs["tool_choice"] = "auto"
@@ -349,11 +354,15 @@ def probe(
     model: str,
     cancel: Cancel,
     *,
+    provider: str = "deepseek",
+    base_url: str = DEEPSEEK_BASE_URL,
     client_factory: Callable[[str], Any] | None = None,
 ) -> Usage:
-    """Perform a small explicit opt-in probe against DeepSeek official API."""
+    """Perform a small explicit opt-in probe against the configured provider API."""
     check_cancel(cancel)
-    client = (client_factory or _build_openai_client)(key)
+    client = (
+        client_factory(key) if client_factory is not None else _build_openai_client(key, base_url)
+    )
 
     def _close_probe() -> None:
         close_fn = getattr(client, "close", None)
@@ -363,16 +372,19 @@ def probe(
             except Exception:
                 pass
 
+    probe_kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply with OK."}],
+        "max_tokens": 16,
+        "stream": False,
+    }
+    if provider == "deepseek":
+        probe_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+
     try:
         try:
             response = _invoke_interruptible(
-                lambda: client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": "Reply with OK."}],
-                    max_tokens=16,
-                    stream=False,
-                    extra_body={"thinking": {"type": "disabled"}},
-                ),
+                lambda: client.chat.completions.create(**probe_kwargs),
                 cancel,
                 _close_probe,
             )

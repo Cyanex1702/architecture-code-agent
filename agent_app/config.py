@@ -6,20 +6,32 @@ import json
 import os
 import sys
 import tempfile
+import urllib.parse
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from .errors import InputError, PolicyError
-from .models import Settings
+from .models import (
+    DEEPSEEK_BASE_URL,
+    OLLAMA_DUMMY_KEY,
+    PROVIDER_PRESETS,
+    VALID_PROVIDERS,
+    Settings,
+)
 
 APP_DIR_NAME = "ArchitectureCodeAgent"
 SETTINGS_FILENAME = "config.json"
 KEY_FILENAME = "key.dpapi"
 API_KEY_ENV_VAR = "DEEPSEEK_API_KEY"
+OPENROUTER_KEY_ENV_VAR = "OPENROUTER_API_KEY"
+GENERIC_KEY_ENV_VAR = "AGENT_API_KEY"
+PROVIDER_ENV_VAR = "AGENT_PROVIDER"
+BASE_URL_ENV_VAR = "AGENT_BASE_URL"
 REQUIRED_MODEL = "deepseek-v4-pro"
-DPAPI_DESCRIPTION = "ArchitectureCodeAgent-DeepSeek-API-Key"
+DPAPI_DESCRIPTION = "ArchitectureCodeAgent-API-Key"
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 ProtectFn = Callable[[bytes], bytes]
 UnprotectFn = Callable[[bytes], bytes]
@@ -120,9 +132,71 @@ def _atomic_write_bytes(path: Path, data: bytes, *, private: bool = False) -> No
         raise
 
 
+def preset_base_url(provider: str) -> str:
+    """Return preset base URL for a known provider (empty string for custom)."""
+    if provider not in VALID_PROVIDERS:
+        raise InputError(
+            "SETTINGS_INVALID",
+            f"Unknown provider {provider!r}; expected one of {', '.join(VALID_PROVIDERS)}.",
+        )
+    return PROVIDER_PRESETS[provider]
+
+
+def validate_base_url(base_url: str) -> str:
+    """Validate provider base URL: https:// anywhere, or http:// strictly for localhost."""
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise InputError("SETTINGS_INVALID", "Base URL is required and cannot be empty.")
+    cleaned = base_url.strip()
+    if len(cleaned) > 512 or any(ord(c) <= 32 for c in cleaned):
+        raise InputError(
+            "SETTINGS_INVALID", "Base URL contains whitespace, control chars, or is too long."
+        )
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise InputError(
+            "SETTINGS_INVALID",
+            f"Unsupported base URL scheme {parsed.scheme!r}; "
+            "use https:// (or http:// for localhost only).",
+        )
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise InputError("SETTINGS_INVALID", "Base URL must specify a valid host.")
+    if parsed.username or parsed.password:
+        raise InputError("SETTINGS_INVALID", "Base URL must not contain embedded credentials.")
+    if scheme == "http" and host not in _LOCAL_HTTP_HOSTS:
+        raise InputError(
+            "SETTINGS_INVALID",
+            "Plain http:// base URLs are allowed only for localhost, "
+            f"127.0.0.1, or ::1 (got {host!r}).",
+        )
+    return cleaned
+
+
+def is_official_submission_run(settings: Settings) -> bool:
+    """Return True iff using official DeepSeek provider, URL, and deepseek-v4-pro model."""
+    return (
+        settings.provider == "deepseek"
+        and settings.model.strip() == REQUIRED_MODEL
+        and settings.base_url.strip().rstrip("/") == DEEPSEEK_BASE_URL
+    )
+
+
 def validate_settings(settings: Settings) -> None:
     """Validate Settings bounds; raise InputError on invalid values."""
+    if not isinstance(settings.provider, str) or settings.provider not in VALID_PROVIDERS:
+        raise InputError(
+            "SETTINGS_INVALID",
+            f"Provider must be one of {', '.join(VALID_PROVIDERS)}.",
+        )
+    validate_base_url(settings.base_url)
+
     if not isinstance(settings.model, str) or not settings.model.strip():
+        if settings.provider != "deepseek":
+            raise InputError(
+                "SETTINGS_INVALID",
+                f"Model ID is required for provider '{settings.provider}' (no default model).",
+            )
         raise InputError("SETTINGS_INVALID", "Model ID must be a non-empty string.")
     if len(settings.model.strip()) > 128 or any(ord(c) < 32 for c in settings.model):
         raise InputError("SETTINGS_INVALID", "Model ID contains invalid characters or length.")
@@ -158,7 +232,9 @@ def validate_settings(settings: Settings) -> None:
 
 def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
+        "provider": settings.provider,
+        "base_url": settings.base_url.strip(),
         "model": settings.model.strip(),
         "max_calls": settings.max_calls,
         "max_tools": settings.max_tools,
@@ -180,8 +256,16 @@ def _settings_from_dict(raw: dict[str, Any]) -> Settings:
     except InvalidOperation as exc:
         raise InputError("SETTINGS_INVALID", "Invalid Decimal for max_cost_usd.") from exc
 
+    provider = raw.get("provider", "deepseek")
+    if not isinstance(provider, str) or provider not in VALID_PROVIDERS:
+        raise InputError("SETTINGS_INVALID", "Invalid provider in config.json.")
+    default_url = PROVIDER_PRESETS[provider]
+    default_model = REQUIRED_MODEL if provider == "deepseek" else ""
+
     parsed = Settings(
-        model=raw.get("model", defaults.model),
+        provider=provider,
+        base_url=raw.get("base_url", default_url),
+        model=raw.get("model", default_model),
         max_calls=raw.get("max_calls", defaults.max_calls),
         max_tools=raw.get("max_tools", defaults.max_tools),
         max_seconds=raw.get("max_seconds", defaults.max_seconds),
@@ -223,46 +307,55 @@ def save_settings(settings: Settings, *, base_dir: Path | None = None) -> None:
     _atomic_write_bytes(path, payload.encode("utf-8"))
 
 
+def _key_file_path(base_dir: Path | None, provider: str) -> Path:
+    if provider not in VALID_PROVIDERS:
+        raise InputError("SETTINGS_INVALID", f"Unknown provider {provider!r}.")
+    fname = KEY_FILENAME if provider == "deepseek" else f"key_{provider}.dpapi"
+    return config_dir(base_dir) / fname
+
+
 def save_key(
     key: str,
     *,
+    provider: str = "deepseek",
     base_dir: Path | None = None,
     protect_fn: ProtectFn | None = None,
 ) -> None:
-    """Protect and store API key via Windows DPAPI; never falls back to plaintext."""
+    """Protect and store API key per provider via Windows DPAPI; never falls back to plaintext."""
     cleaned = key.strip() if isinstance(key, str) else ""
     if not cleaned:
         raise InputError("AUTH_MISSING", "API key must be non-empty.")
     if any(ord(c) < 32 for c in cleaned):
         raise InputError("AUTH_INVALID", "API key contains control characters.")
 
+    path = _key_file_path(base_dir, provider)
     protector = protect_fn or _default_dpapi_protect
     blob = protector(cleaned.encode("utf-8"))
     if not isinstance(blob, (bytes, bytearray)) or bytes(blob) == cleaned.encode("utf-8"):
         raise PolicyError("CREDENTIAL_STORE_FAILED", "Credential protector did not encrypt key.")
 
-    path = config_dir(base_dir) / KEY_FILENAME
     _atomic_write_bytes(path, bytes(blob), private=True)
 
 
 def load_key(
     *,
+    provider: str = "deepseek",
     base_dir: Path | None = None,
     unprotect_fn: UnprotectFn | None = None,
 ) -> str | None:
-    """Load DPAPI-protected API key; warns and returns None if corrupt or unavailable."""
-    path = config_dir(base_dir) / KEY_FILENAME
+    """Load DPAPI-protected API key for provider; warns and returns None if corrupt."""
+    path = _key_file_path(base_dir, provider)
     if not path.exists():
         return None
     try:
         blob = path.read_bytes()
         if not blob:
-            _record_warning("Warning: saved key.dpapi is empty; please re-enter your API key.")
+            _record_warning(f"Warning: saved {path.name} is empty; please re-enter your API key.")
             return None
         unprotector = unprotect_fn or _default_dpapi_unprotect
         plain = unprotector(blob).decode("utf-8").strip()
         if not plain:
-            _record_warning("Warning: saved key.dpapi was blank; please re-enter your API key.")
+            _record_warning(f"Warning: saved {path.name} was blank; please re-enter your API key.")
             return None
         return plain
     except Exception as exc:
@@ -273,31 +366,54 @@ def load_key(
         return None
 
 
-def delete_key(*, base_dir: Path | None = None) -> None:
-    """Delete saved encrypted credential blob if it exists."""
-    path = config_dir(base_dir) / KEY_FILENAME
+def delete_key(*, provider: str = "deepseek", base_dir: Path | None = None) -> None:
+    """Delete saved encrypted credential blob for provider if it exists."""
+    path = _key_file_path(base_dir, provider)
     path.unlink(missing_ok=True)
+
+
+def _env_key_for_provider(provider: str) -> str:
+    if provider == "deepseek":
+        return os.environ.get(API_KEY_ENV_VAR, "").strip()
+    if provider == "openrouter":
+        return (
+            os.environ.get(OPENROUTER_KEY_ENV_VAR, "").strip()
+            or os.environ.get(GENERIC_KEY_ENV_VAR, "").strip()
+        )
+    return os.environ.get(GENERIC_KEY_ENV_VAR, "").strip()
 
 
 def resolve_key(
     explicit: str | None = None,
     *,
+    provider: str = "deepseek",
     base_dir: Path | None = None,
     unprotect_fn: UnprotectFn | None = None,
 ) -> str:
-    """Resolve API key with precedence: explicit > DEEPSEEK_API_KEY env > DPAPI store."""
+    """Resolve API key per provider: explicit > provider env > DPAPI store (> dummy for ollama)."""
+    if provider not in VALID_PROVIDERS:
+        raise InputError("SETTINGS_INVALID", f"Unknown provider {provider!r}.")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
 
-    env_val = os.environ.get(API_KEY_ENV_VAR, "").strip()
+    env_val = _env_key_for_provider(provider)
     if env_val:
         return env_val
 
-    stored = load_key(base_dir=base_dir, unprotect_fn=unprotect_fn)
+    stored = load_key(provider=provider, base_dir=base_dir, unprotect_fn=unprotect_fn)
     if stored:
         return stored
 
+    if provider == "ollama":
+        return OLLAMA_DUMMY_KEY
+
+    env_hint = (
+        API_KEY_ENV_VAR
+        if provider == "deepseek"
+        else (OPENROUTER_KEY_ENV_VAR if provider == "openrouter" else GENERIC_KEY_ENV_VAR)
+    )
     raise InputError(
         "AUTH_MISSING",
-        "DeepSeek API key not provided. Set it in the UI, DEEPSEEK_API_KEY, or DPAPI store.",
+        f"API key required for provider '{provider}'. "
+        f"Set it in the UI, {env_hint}, or DPAPI store.",
     )
