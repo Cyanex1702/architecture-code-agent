@@ -6,8 +6,10 @@ import os
 import sys
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from queue import Empty, Full, Queue
@@ -20,6 +22,7 @@ from .config import (
     delete_key,
     load_key,
     load_settings,
+    pop_config_warnings,
     resolve_key,
     save_key,
     save_settings,
@@ -175,11 +178,26 @@ class AgentWindow:
         self._est_cost = Decimal("0")
 
         self._root.title("Architecture Code Agent")
-        self._root.minsize(760, 600)
+        self._root.minsize(960, 640)
+        try:
+            self._root.geometry("1100x740")
+        except Exception:
+            pass
+        self._configure_fonts()
         self._build_ui()
+        self._update_status("Idle")
         self._load_saved_key()
+        for warn in pop_config_warnings():
+            self._append_log(warn)
         self._root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._poll_job = self._root.after(POLL_INTERVAL_MS, self.poll_events)
+
+    def _configure_fonts(self) -> None:
+        for fname in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
+            try:
+                tkfont.nametofont(fname).configure(size=11)
+            except Exception:
+                pass
 
     def _build_ui(self) -> None:
         self._root.columnconfigure(0, weight=1)
@@ -194,7 +212,7 @@ class AgentWindow:
         hdr = ttk.Frame(main)
         hdr.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 8))
         hdr.columnconfigure(0, weight=1)
-        ttk.Label(hdr, text="Architecture Code Agent", font=("TkDefaultFont", 12, "bold")).grid(
+        ttk.Label(hdr, text="Architecture Code Agent", font=("TkDefaultFont", 14, "bold")).grid(
             row=0, column=0, sticky="w"
         )
         self._settings_btn = ttk.Button(hdr, text="Settings", command=self._open_settings)
@@ -259,12 +277,15 @@ class AgentWindow:
             text="Allow verification commands (approval still required per recipe/hash)",
             variable=self._allow_exec_var,
         )
-        self._allow_exec_chk.pack(side="left")
+        self._allow_exec_chk.pack(anchor="w")
         ttk.Label(
             opt_frame,
-            text="Notice: selected documents & code snippets are sent to DeepSeek.",
+            text=(
+                "Notice: selected documents & workspace code snippets "
+                "are sent to DeepSeek over TLS."
+            ),
             foreground="#444444",
-        ).pack(side="right")
+        ).pack(anchor="w", pady=(2, 0))
 
         # Action bar + phase strip
         ctrl = ttk.Frame(main)
@@ -274,7 +295,7 @@ class AgentWindow:
         self._stop_btn = ttk.Button(ctrl, text="Stop", command=self.stop, state="disabled")
         self._stop_btn.pack(side="left", padx=4)
         self._phase_var = tk.StringVar(value="Phase: Idle")
-        ttk.Label(ctrl, textvariable=self._phase_var, width=20).pack(side="left", padx=12)
+        ttk.Label(ctrl, textvariable=self._phase_var, width=15).pack(side="left", padx=8)
 
         self._phase_badges: dict[Phase, ttk.Label] = {}
         for ph in (Phase.PREPROCESS, Phase.PLAN, Phase.GENERATE, Phase.VERIFY, Phase.REPORT):
@@ -293,7 +314,8 @@ class AgentWindow:
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(0, weight=1)
 
-        self._log_text = tk.Text(log_frame, state="disabled", wrap="word", height=16)
+        log_font = ("Consolas", 11) if sys.platform == "win32" else ("TkFixedFont", 11)
+        self._log_text = tk.Text(log_frame, state="disabled", wrap="word", height=16, font=log_font)
         self._log_text.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(log_frame, orient="vertical", command=self._log_text.yview)
         sb.grid(row=0, column=1, sticky="ns")
@@ -415,10 +437,21 @@ class AgentWindow:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _append_log(self, line: str) -> None:
+    def _format_local_time(self, iso_ts: str | None = None) -> str:
+        if iso_ts:
+            try:
+                parsed = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+                return parsed.astimezone().strftime("%H:%M:%S")
+            except ValueError:
+                pass
+        return datetime.now().strftime("%H:%M:%S")
+
+    def _append_log(self, line: str, *, timestamp: str | None = None) -> None:
         clean = self._redactor.clean_str(line)
+        ts = self._format_local_time(timestamp)
+        prefix = "" if clean.startswith("[") else f"[{ts}] "
         self._log_text.configure(state="normal")
-        self._log_text.insert("end", clean + "\n")
+        self._log_text.insert("end", f"{prefix}{clean}\n")
         line_count = int(self._log_text.index("end-1c").split(".")[0])
         if line_count > MAX_LOG_LINES:
             excess = line_count - MAX_LOG_LINES
@@ -529,8 +562,8 @@ class AgentWindow:
             self._pending_approval.event.set()
             self._pending_approval = None
         self._stop_btn.configure(state="disabled")
-        self._update_status("Stopping...")
-        self._append_log("Stopping run (waiting for in-flight operation/timeout)...")
+        self._update_status("Stopping, waiting for DeepSeek...")
+        self._append_log("Stopping, waiting for DeepSeek...")
 
     def poll_events(self) -> None:
         """Drain event and control queues on the main Tk thread."""
@@ -540,7 +573,8 @@ class AgentWindow:
             except Empty:
                 break
             self._highlight_phase(ev.phase)
-            self._append_log(f"[{ev.at}] [{ev.phase.value}] {ev.kind}: {ev.message}")
+            local_ts = self._format_local_time(ev.at)
+            self._append_log(f"[{local_ts}] [{ev.phase.value}] {ev.kind}: {ev.message}")
             if "calls_used" in ev.data:
                 self._calls_used = int(ev.data["calls_used"])
             if "total_tokens" in ev.data:

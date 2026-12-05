@@ -213,3 +213,39 @@ def test_workspace_meta_quotas_and_input_edge_cases(tmp_path: Path) -> None:
 
     with pytest.raises(InputError):
         ws.read_input(tmp_path / "nonexistent.md")
+
+
+def test_qa_regressions_pytest_cache_excluded_permissions_and_rc_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = Workspace.create(tmp_path)
+    chmod_modes: list[int] = []
+    orig_chmod = os.chmod
+
+    def spy_chmod(p, mode, *args, **kwargs):
+        chmod_modes.append(mode)
+        return orig_chmod(p, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", spy_chmod)
+    ws.atomic_write("app.py", "x = 1\n", create_only=True)
+    assert 0o644 in chmod_modes
+
+    snap_before = ws.snapshot()["manifest_hash"]
+    # Simulate pytest/mypy/coverage caches appearing inside project/
+    (ws.project / ".pytest_cache" / "v" / "cache").mkdir(parents=True)
+    (ws.project / ".pytest_cache" / "README.md").write_text("pytest cache", encoding="utf-8")
+    (ws.project / ".mypy_cache").mkdir()
+    (ws.project / ".mypy_cache" / "meta.json").write_text("{}", encoding="utf-8")
+    (ws.project / ".coverage").write_text("cov", encoding="utf-8")
+    (ws.project / "pkg.egg-info").mkdir()
+    (ws.project / "pkg.egg-info" / "PKG-INFO").write_text("info", encoding="utf-8")
+
+    snap_after = ws.snapshot()
+    assert snap_after["manifest_hash"] == snap_before
+    assert list(snap_after["files"].keys()) == ["app.py"]
+
+    # Bug 8: .npmrc / pip.conf / .pypirc blocked from model file tools
+    for bad_rc in (".npmrc", ".yarnrc", ".yarnrc.yml", "pip.conf", "pip.ini", ".pypirc"):
+        with pytest.raises(PolicyError) as exc:
+            ws.resolve(bad_rc, write=True)
+        assert exc.value.code == "PATH_DENIED"

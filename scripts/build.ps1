@@ -25,6 +25,9 @@ try {
     & $py -m ruff check .
     if ($LASTEXITCODE -ne 0) { throw "ruff check failed ($LASTEXITCODE)" }
 
+    & $py -m ruff format --check .
+    if ($LASTEXITCODE -ne 0) { throw "ruff format --check failed ($LASTEXITCODE)" }
+
     & $py -m PyInstaller --clean --noconfirm ArchitectureCodeAgent.spec
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)" }
 
@@ -33,6 +36,8 @@ try {
 
     $item = Get-Item $exePath
     $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash
+    $shaPath = Join-Path $repoRoot 'dist\SHA256.txt'
+    Set-Content -Path $shaPath -Value "$hash  ArchitectureCodeAgent.exe" -Encoding ascii
     Write-Host "Built: $exePath ($($item.Length) bytes)"
     Write-Host "SHA256: $hash"
 }

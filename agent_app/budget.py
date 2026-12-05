@@ -62,6 +62,7 @@ class Budget:
 
         self._reserved_tokens = 0
         self._reserved_cost_usd = Decimal("0")
+        self._estimated_fallback_calls = 0
 
     @property
     def calls_used(self) -> int:
@@ -194,8 +195,14 @@ class Budget:
             estimated_cost_usd=est_cost,
         )
 
-    def settle(self, reservation: Reservation, usage: Usage | None) -> None:
-        """Settle an active reservation with actual provider usage or conservative fallback."""
+    def settle(
+        self,
+        reservation: Reservation,
+        usage: Usage | None,
+        *,
+        charge_estimate: bool = True,
+    ) -> None:
+        """Settle a reservation with actual usage or optional timeout/missing-usage estimate."""
         if reservation.settled:
             return
         reservation.settled = True
@@ -207,6 +214,9 @@ class Budget:
         )
 
         if usage is None:
+            if not charge_estimate:
+                return
+            self._estimated_fallback_calls += 1
             self._input_tokens += reservation.input_tokens
             self._output_tokens += reservation.output_tokens
             self._estimated_cost_usd += reservation.estimated_cost_usd
@@ -237,4 +247,5 @@ class Budget:
             "max_tokens": self._settings.max_tokens,
             "estimated_cost_usd": str(self._estimated_cost_usd.quantize(Decimal("0.000001"))),
             "max_cost_usd": str(self._settings.max_cost_usd),
+            "estimated_fallback_calls": self._estimated_fallback_calls,
         }

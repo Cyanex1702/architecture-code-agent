@@ -85,3 +85,18 @@ def test_preprocess_unknown_fence_and_unclosed_fence() -> None:
     arch = preprocess(doc, views)
     assert any(a["kind"] == "other" and a["language"] == "customlang" for a in arch["artifacts"])
     assert any(w["code"] == "MALFORMED_FENCE" for w in arch["warnings"])
+
+
+def test_tiny_fixture_extracts_non_component_suffixed_components(
+    tiny_fixture_paths: tuple[Path, Path],
+) -> None:
+    doc_path, views_path = tiny_fixture_paths
+    arch = preprocess(
+        doc_path.read_text(encoding="utf-8"),
+        views_path.read_text(encoding="utf-8"),
+        doc_filename=doc_path.name,
+        views_filename=views_path.name,
+    )
+    comp_names = [c["name"] for c in arch["components"]]
+    assert comp_names == ["InventoryService", "CatalogStore"]
+    assert "Components" not in comp_names

@@ -177,6 +177,7 @@ def write_report(
             handle.write(content.encode("utf-8"))
             handle.flush()
             os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, report_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)

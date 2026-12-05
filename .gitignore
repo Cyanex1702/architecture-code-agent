@@ -24,5 +24,7 @@ key.dpapi
 runs/
 *.log
 
-# Provided archive
+# Provided archive & local packaging outputs
 Task1.rar
+ANTIGRAVITY_INSTRUCTIONS.md
+*.zip

@@ -244,3 +244,103 @@ def test_runner_node_recipes_and_validation_errors(tmp_path: Path) -> None:
     ws.atomic_write("package-lock.json", '{"lockfileVersion":3}\n', create_only=True)
     assert runner.run(Recipe.NODE_INSTALL.value, 30).exit_code == 0
     assert runner.run(Recipe.NODE_TEST.value, 30).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "bad_req_line",
+    [
+        "-r extra-reqs.txt",
+        "--requirement extra.txt",
+        "-c constraints.txt",
+        "--trusted-host pypi.org",
+        "--extra-index-url https://evil.example/simple",
+        "evilpkg @ https://evil.example/evil-0.1.tar.gz",
+        "../local_pkg",
+    ],
+)
+def test_runner_blocks_pip_option_and_url_bypasses(tmp_path: Path, bad_req_line: str) -> None:
+    ws = Workspace.create(tmp_path)
+    ext_py = tmp_path / "ext" / "python.exe"
+    ext_py.parent.mkdir(parents=True)
+    ext_py.write_text("", encoding="utf-8")
+    (ws.project / "requirements.txt").write_text(f"{bad_req_line}\n", encoding="utf-8")
+
+    runner = _make_runner(ws, python_exe=ext_py)
+    with pytest.raises(PolicyError) as exc:
+        runner.run(Recipe.PY_INSTALL.value, 30)
+    assert exc.value.code == "POLICY_DENIED"
+
+
+@pytest.mark.parametrize(
+    "bad_npm_ver",
+    [
+        "github:evil/pkg",
+        "evil/pkg",
+        "git://github.com/evil/pkg.git",
+        "git@github.com:evil/pkg.git",
+        "npm:alias@1.0.0",
+        "https://evil.example/pkg.tgz",
+        "local.tgz",
+    ],
+)
+def test_runner_blocks_npm_spec_and_npmrc_bypasses(tmp_path: Path, bad_npm_ver: str) -> None:
+    ws = Workspace.create(tmp_path)
+    ext_node = tmp_path / "ext_node" / "node.exe"
+    ext_node.parent.mkdir(parents=True)
+    ext_node.write_text("", encoding="utf-8")
+    npm_cli = ext_node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    npm_cli.parent.mkdir(parents=True)
+    npm_cli.write_text("", encoding="utf-8")
+
+    (ws.project / "package.json").write_text(
+        f'{{"name":"x","dependencies":{{"p":"{bad_npm_ver}"}}}}', encoding="utf-8"
+    )
+    runner = _make_runner(ws, node_exe=ext_node, npm_cli=npm_cli)
+    with pytest.raises(PolicyError) as exc:
+        runner.run(Recipe.NODE_LOCK.value, 30)
+    assert exc.value.code == "POLICY_DENIED"
+
+    # Even with valid package.json, presence of .npmrc in project/ is refused
+    (ws.project / "package.json").write_text(
+        '{"name":"x","dependencies":{"left-pad":"^1.3.0"}}', encoding="utf-8"
+    )
+    (ws.project / ".npmrc").write_text("registry=http://127.0.0.1:9999/\n", encoding="utf-8")
+    with pytest.raises(PolicyError) as exc_rc:
+        runner.run(Recipe.NODE_LOCK.value, 30)
+    assert exc_rc.value.code == "POLICY_DENIED"
+
+
+def test_runner_kills_grandchild_process_on_timeout(tmp_path: Path) -> None:
+    import psutil
+
+    ws = Workspace.create(tmp_path)
+    ws.atomic_write("requirements.txt", "pytest==9.2.0\n", create_only=True)
+    ws.atomic_write("tests/test_ok.py", "def test_ok(): assert True\n", create_only=True)
+    venv_py = (
+        ws.project / ".venv" / "Scripts" / "python.exe"
+        if sys.platform == "win32"
+        else ws.project / ".venv" / "bin" / "python"
+    )
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("", encoding="utf-8")
+
+    pid_file = tmp_path / "grandchild.pid"
+    ext_py = Path(getattr(sys, "_base_executable", sys.executable))
+    real_popen = __import__("subprocess").Popen
+    script = (
+        "import subprocess, sys, time, pathlib; "
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        f"pathlib.Path(r'{pid_file}').write_text(str(p.pid)); "
+        "time.sleep(30)"
+    )
+
+    def spawn_tree(_argv, **kwargs):
+        return real_popen([str(ext_py), "-c", script], **kwargs)
+
+    runner = _make_runner(ws, python_exe=ext_py, popen_factory=spawn_tree)
+    res = runner.run(Recipe.PY_TEST.value, 1)
+    assert res.timed_out is True
+    if pid_file.is_file():
+        gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        time.sleep(0.2)
+        assert not psutil.pid_exists(gc_pid)

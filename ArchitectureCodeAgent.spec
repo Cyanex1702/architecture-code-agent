@@ -24,7 +24,20 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "ruff", "PyInstaller", "setuptools"],
+    excludes=[
+        "pytest",
+        "_pytest",
+        "pytest_cov",
+        "coverage",
+        "pluggy",
+        "iniconfig",
+        "py",
+        "ruff",
+        "PyInstaller",
+        "setuptools",
+        "pip",
+        "wheel",
+    ],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

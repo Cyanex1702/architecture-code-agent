@@ -96,6 +96,7 @@ class AgentEngine:
         self._workspace: Workspace | None = None
         self._runner: CommandRunner | None = None
         self._seen_call_ids: set[str] = set()
+        self._allow_execution_active: bool = False
         self._emit_fn: Emit = emit
 
     def _emit_event(self, kind: str, phase: Phase, message: str, data: Json | None = None) -> None:
@@ -119,7 +120,20 @@ class AgentEngine:
         if phase == Phase.VERIFY:
             assert self._verifier is not None
             ev = self._verifier.evaluate()
-            return list(ev["artifact_issues"]) and [i["message"] for i in ev["artifact_issues"]]
+            issues = [i["message"] for i in ev["artifact_issues"]]
+            issues.extend(ev["plan_blockers"])
+            if self._allow_execution_active:
+                avail = set(self._runner.available_recipes()) if self._runner else set()
+                plan_inner = (self._plan_store.get() or {}).get("plan") or {}
+                req_recipes = set(plan_inner.get("verification_recipes", []))
+                any_skipped = any(c["skipped"] for c in ev["commands"])
+                if (
+                    plan_inner.get("stack") != "other"
+                    and req_recipes.issubset(avail)
+                    and not any_skipped
+                ):
+                    issues.extend(ev["blocking_reasons"])
+            return list(dict.fromkeys(issues))
         return []
 
     def _loop(
@@ -300,7 +314,11 @@ class AgentEngine:
                 registry.reset_completion_candidate()
                 context.inject_user_note(f"finish_phase rejected by host gate: {gate_issues[:6]}")
 
-            sig = (phase.value, cur_rev, cur_hash, tuple(r.code for r in results))
+            call_sigs = tuple(
+                (c.name, sha256_bytes(c.arguments.encode("utf-8")), r.code)
+                for c, r in zip(turn.calls, results, strict=True)
+            )
+            sig = (phase.value, cur_rev, cur_hash, call_sigs)
             if sig == last_sig:
                 same_sig_count += 1
                 if same_sig_count >= MAX_NO_PROGRESS_SIG:
@@ -320,6 +338,7 @@ class AgentEngine:
         validate_settings(request.settings)
         redactor = Redactor([key])
         self._seen_call_ids = set()
+        self._allow_execution_active = bool(request.allow_execution)
         phase_timeline: list[Json] = []
 
         # Create workspace exclusively before starting sink/run

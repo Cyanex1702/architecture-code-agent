@@ -35,3 +35,15 @@ def test_packaging_files_and_workflows_exist(repo_root: Path) -> None:
     )
     assert "3d3c42e5aac5ba805825da76410c181273ba90b1" in ci_yml
     assert "if-no-files-found: error" in win_yml
+
+
+def test_spec_excludes_pytest_and_dev_packages(repo_root: Path) -> None:
+    spec_text = (repo_root / "ArchitectureCodeAgent.spec").read_text(encoding="utf-8")
+    for excluded_pkg in ("_pytest", "pytest", "pytest_cov", "coverage", "pluggy"):
+        assert f'"{excluded_pkg}"' in spec_text
+
+    pyz_toc = repo_root / "build" / "ArchitectureCodeAgent" / "PYZ-00.toc"
+    if pyz_toc.is_file():
+        toc_text = pyz_toc.read_text(encoding="utf-8", errors="replace")
+        assert "'_pytest'" not in toc_text
+        assert "'_pytest." not in toc_text

@@ -24,8 +24,35 @@ MAX_INPUT_FILE_BYTES = 512 * 1024  # 512 KiB
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
-PROTECTED_DIRS = frozenset({".agent", ".git", ".venv", "node_modules", "__pycache__"})
-EXCLUDED_SCAN_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__"})
+PROTECTED_DIRS = frozenset(
+    {
+        ".agent",
+        ".git",
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".nox",
+    }
+)
+EXCLUDED_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".tox",
+        ".nox",
+        "htmlcov",
+    }
+)
+EXCLUDED_SCAN_FILES = frozenset({".coverage"})
 
 WINDOWS_FORBIDDEN_CHARS = set('<>:"|?*')
 WINDOWS_RESERVED_NAMES = frozenset(
@@ -48,6 +75,8 @@ WINDOWS_RESERVED_NAMES = frozenset(
 _SECRET_FILENAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\.env$", re.IGNORECASE),
     re.compile(r"^\.env\.(?!example$).+", re.IGNORECASE),
+    re.compile(r"^\.(?:npmrc|yarnrc(?:\.ya?ml)?|pypirc)$", re.IGNORECASE),
+    re.compile(r"^pip\.(?:conf|ini)$", re.IGNORECASE),
     re.compile(r"^.*\.pem$", re.IGNORECASE),
     re.compile(r"^.*\.key$", re.IGNORECASE),
     re.compile(r"^.*\.p12$", re.IGNORECASE),
@@ -242,7 +271,7 @@ class Workspace:
             self._assert_safe_dir_entry(dp)
             kept: list[str] = []
             for dname in sorted(dirnames):
-                if dname in EXCLUDED_SCAN_DIRS or dname == ".agent":
+                if dname in EXCLUDED_SCAN_DIRS or dname == ".agent" or dname.endswith(".egg-info"):
                     continue
                 dpath = dp / dname
                 try:
@@ -255,6 +284,8 @@ class Workspace:
             dirnames[:] = kept
 
             for fname in sorted(filenames):
+                if fname in EXCLUDED_SCAN_FILES or fname.endswith((".pyc", ".pyo")):
+                    continue
                 fpath = dp / fname
                 try:
                     st = os.lstat(fpath)
@@ -369,6 +400,7 @@ class Workspace:
                 handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o644)
             self._assert_safe_dir_entry(target)
             os.replace(tmp_path, target)
         except Exception as exc:
@@ -402,6 +434,7 @@ class Workspace:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.chmod(tmp_path, 0o644)
             os.replace(tmp_path, target)
         except Exception as exc:
             try:

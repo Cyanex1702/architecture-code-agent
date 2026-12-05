@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -26,11 +27,13 @@ from .workspace import Workspace, sha256_bytes
 MAX_CAPTURE_BYTES = 1024 * 1024  # 1 MiB combined output cap
 TAIL_CHARS = 4096
 
-_BAD_PIP_SPEC_RE = re.compile(
-    r"(?i)(^\s*(-e|--editable|-i|--index-url|--extra-index-url|-f|--find-links)\b|"
-    r"https?://|git\+|hg\+|svn\+|bzr\+|file:|^\s*\.\.?[/\\]|^\s*/|^[A-Za-z]:)"
+_SAFE_PIP_REQ_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:\[[A-Za-z0-9_, -]+\])?\s*"
+    r"(?:(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+_!-]+"
+    r"(?:\s*,\s*(?:~=|==|!=|<=|>=|<|>|===)\s*[A-Za-z0-9.*+_!-]+)*)?"
+    r"(?:\s*;\s*[^#@\r\n\\]+)?$"
 )
-_BAD_NPM_SPEC_RE = re.compile(r"(?i)^(https?://|git\+|file:|link:|workspace:)")
+_SAFE_NPM_SEMVER_RE = re.compile(r"^[~^>=<*0-9xX. |-]+$")
 
 
 class Recipe(StrEnum):
@@ -203,6 +206,12 @@ class CommandRunner:
         return self._workspace.project / ".venv" / "bin" / "python"
 
     def _review_requirements(self) -> tuple[str, str]:
+        for forbidden_cfg in ("pip.conf", "pip.ini", ".pypirc"):
+            if (self._workspace.project / forbidden_cfg).exists():
+                raise PolicyError(
+                    "POLICY_DENIED",
+                    f"Forbidden pip configuration file in project: {forbidden_cfg}",
+                )
         req_path = self._workspace.project / "requirements.txt"
         if not req_path.is_file():
             raise PolicyError("RUNTIME_MISSING", "requirements.txt does not exist.")
@@ -210,20 +219,58 @@ class CommandRunner:
         text = raw.decode("utf-8", errors="strict")
         lines: list[str] = []
         for idx, line in enumerate(text.splitlines(), start=1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            code_part = line.split("#", 1)[0].strip()
+            if not code_part:
                 continue
-            if _BAD_PIP_SPEC_RE.search(stripped):
+            low = code_part.lower()
+            if (
+                code_part.startswith("-")
+                or "\\" in code_part
+                or "/" in code_part
+                or "@" in code_part
+                or ".." in code_part
+                or "://" in low
+                or any(low.startswith(p) for p in ("git+", "hg+", "svn+", "bzr+", "file:"))
+                or not _SAFE_PIP_REQ_RE.match(code_part)
+            ):
                 raise PolicyError(
                     "POLICY_DENIED",
-                    f"Unsafe dependency specification on requirements.txt line {idx}: {stripped}",
+                    f"Unsafe dependency specification on requirements.txt line {idx}: {code_part}",
                 )
-            lines.append(stripped)
+            lines.append(code_part)
         if not lines:
             raise PolicyError("RUNTIME_MISSING", "requirements.txt contains no packages.")
         return sha256_bytes(raw), ", ".join(lines[:10])
 
+    def _check_npm_spec_obj(self, obj: Any, context: str) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                self._check_npm_spec_obj(v, f"{context}.{k}")
+            return
+        if not isinstance(obj, str):
+            raise PolicyError("POLICY_DENIED", f"Non-string npm dependency spec at {context}.")
+        spec = obj.strip()
+        if (
+            not spec
+            or ":" in spec
+            or "/" in spec
+            or "\\" in spec
+            or "@" in spec
+            or ".tgz" in spec.lower()
+            or not _SAFE_NPM_SEMVER_RE.match(spec)
+        ):
+            raise PolicyError(
+                "POLICY_DENIED",
+                f"Unsafe npm dependency spec for {context}: {obj}",
+            )
+
     def _review_package_json(self, *, require_test: bool) -> tuple[str, str]:
+        for forbidden_rc in (".npmrc", ".yarnrc", ".yarnrc.yml", ".yarnrc.yaml"):
+            if (self._workspace.project / forbidden_rc).exists():
+                raise PolicyError(
+                    "POLICY_DENIED",
+                    f"Forbidden npm configuration file in project: {forbidden_rc}",
+                )
         pkg_path = self._workspace.project / "package.json"
         if not pkg_path.is_file():
             raise PolicyError("RUNTIME_MISSING", "package.json does not exist.")
@@ -231,15 +278,18 @@ class CommandRunner:
         data = json.loads(raw.decode("utf-8", errors="strict"))
         if not isinstance(data, dict):
             raise PolicyError("INVALID_ARGS", "package.json must be a JSON object.")
-        for sec in ("dependencies", "devDependencies", "optionalDependencies"):
-            deps = data.get(sec) or {}
-            if isinstance(deps, dict):
-                for pkg, ver in deps.items():
-                    if isinstance(ver, str) and _BAD_NPM_SPEC_RE.search(ver.strip()):
-                        raise PolicyError(
-                            "POLICY_DENIED",
-                            f"Unsafe npm dependency spec for {pkg}: {ver}",
-                        )
+        for sec in (
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies",
+            "overrides",
+        ):
+            deps = data.get(sec)
+            if deps is not None:
+                if not isinstance(deps, dict):
+                    raise PolicyError("POLICY_DENIED", f"Invalid {sec} section in package.json.")
+                self._check_npm_spec_obj(deps, sec)
         test_script = str((data.get("scripts") or {}).get("test", "")).strip()
         if require_test and not test_script:
             raise PolicyError("RUNTIME_MISSING", "package.json defines no scripts.test.")
@@ -277,11 +327,17 @@ class CommandRunner:
 
         cache_dir = self._workspace.meta / "runner_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
+        empty_npmrc = cache_dir / "empty.npmrc"
+        empty_npmrc.write_text("", encoding="utf-8")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTEST_ADDOPTS"] = "-p no:cacheprovider"
         env["PIP_NO_INPUT"] = "1"
+        env["PIP_ISOLATED"] = "1"
         env["PIP_CACHE_DIR"] = str(cache_dir / "pip")
         env["PIP_CONFIG_FILE"] = "NUL" if sys.platform == "win32" else "/dev/null"
         env["npm_config_cache"] = str(cache_dir / "npm")
+        env["npm_config_userconfig"] = str(empty_npmrc)
+        env["npm_config_registry"] = "https://registry.npmjs.org/"
         env["npm_config_update_notifier"] = "false"
         return env
 
@@ -307,6 +363,8 @@ class CommandRunner:
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0
             )
+        else:
+            kwargs["start_new_session"] = True
 
         proc = self._popen_factory(argv, **kwargs)
         with self._lock:
@@ -436,6 +494,7 @@ class CommandRunner:
                     "-m",
                     "pip",
                     "install",
+                    "--isolated",
                     "--disable-pip-version-check",
                     "-r",
                     "requirements.txt",
@@ -466,6 +525,7 @@ class CommandRunner:
                     "--ignore-scripts",
                     "--no-audit",
                     "--no-fund",
+                    "--registry=https://registry.npmjs.org/",
                 ]
             )
             default_max = 300
@@ -484,6 +544,7 @@ class CommandRunner:
                     "--ignore-scripts",
                     "--no-audit",
                     "--no-fund",
+                    "--registry=https://registry.npmjs.org/",
                 ]
             )
             default_max = 300
@@ -605,11 +666,24 @@ class CommandRunner:
         """Terminate any active child process tree owned by this runner."""
         with self._lock:
             proc = self._active_proc
+            job_handle = self._job_handle
+        if job_handle is not None and sys.platform == "win32":
+            try:
+                import win32job  # type: ignore[import-untyped]
+
+                win32job.TerminateJobObject(job_handle, 1)
+            except Exception:
+                pass
         if proc is None:
             return
         try:
             pid = getattr(proc, "pid", None)
             if pid:
+                if sys.platform != "win32" and hasattr(os, "killpg"):
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    except OSError:
+                        pass
                 try:
                     parent = psutil.Process(pid)
                     for child in parent.children(recursive=True):

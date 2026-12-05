@@ -148,3 +148,15 @@ def test_python_m_agent_app_help_subprocess() -> None:
     assert proc.returncode == 0
     assert "preprocess" in proc.stdout
     _ = parse_args(["preprocess", "--doc", "a.md", "--views", "b.md", "--out", "."])
+
+
+def test_dunder_main_dispatches_cli_and_gui(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent_app.__main__ as dunder_main
+    from agent_app import gui
+
+    monkeypatch.setattr(sys, "argv", ["agent_app", "--help"])
+    assert dunder_main.main() == 0
+
+    monkeypatch.setattr(sys, "argv", ["agent_app"])
+    monkeypatch.setattr(gui, "launch", lambda: 0)
+    assert dunder_main.main() == 0

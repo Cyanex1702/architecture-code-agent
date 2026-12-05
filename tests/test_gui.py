@@ -185,3 +185,47 @@ def test_gui_stop_unblocks_pending_approval_without_deadlock(
             except Exception:
                 pass
         sub.destroy()
+
+
+def test_gui_startup_status_uses_configured_max_calls_and_logs_config_warnings(
+    tk_root: tk.Tk,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gui, "load_settings", lambda: Settings(max_calls=25))
+    monkeypatch.setattr(gui, "load_key", lambda: None)
+    monkeypatch.setattr(
+        gui,
+        "pop_config_warnings",
+        lambda: ["Settings file corrupt; reset to defaults."],
+    )
+
+    sub = tk.Toplevel(tk_root)
+    sub.withdraw()
+    win = gui.AgentWindow(sub)  # type: ignore[arg-type]
+    try:
+        assert "Calls: 0/25" in win._status_var.get()
+        assert "0/60" not in win._status_var.get()
+        log_contents = win._log_text.get("1.0", "end")
+        assert "Settings file corrupt; reset to defaults." in log_contents
+
+        # Exercise Test connection probe + Forget key
+        forgotten: list[bool] = []
+        monkeypatch.setattr(gui, "delete_key", lambda: forgotten.append(True))
+        monkeypatch.setattr(messagebox, "showinfo", lambda *_a, **_kw: None)
+        win._key_var.set("sk-probe-12345678")
+        win._probe_fn = lambda _k, _m, _c: Usage(5, 2, 0)
+        win._test_connection()
+        deadline = time.monotonic() + 2.0
+        while win._control_queue.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        win.poll_events()
+        assert "Probe succeeded" in win._log_text.get("1.0", "end")
+        win._forget_key()
+        assert forgotten == [True]
+    finally:
+        if win._poll_job:
+            try:
+                sub.after_cancel(win._poll_job)
+            except Exception:
+                pass
+        sub.destroy()

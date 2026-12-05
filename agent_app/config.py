@@ -83,7 +83,25 @@ def config_dir(base_dir: Path | None = None) -> Path:
     return root / APP_DIR_NAME
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
+_CONFIG_WARNINGS: list[str] = []
+
+
+def _record_warning(msg: str) -> None:
+    _CONFIG_WARNINGS.append(msg)
+    try:
+        print(msg, file=sys.stderr)
+    except Exception:
+        pass
+
+
+def pop_config_warnings() -> list[str]:
+    """Return and clear buffered one-line warnings from load_settings / load_key."""
+    out = list(_CONFIG_WARNINGS)
+    _CONFIG_WARNINGS.clear()
+    return out
+
+
+def _atomic_write_bytes(path: Path, data: bytes, *, private: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
@@ -92,6 +110,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o600 if private else 0o644)
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -176,7 +195,7 @@ def _settings_from_dict(raw: dict[str, Any]) -> Settings:
 
 
 def load_settings(*, base_dir: Path | None = None) -> Settings:
-    """Load settings from config.json; return safe defaults if missing or corrupt."""
+    """Load settings from config.json; return safe defaults with warning if corrupt."""
     path = config_dir(base_dir) / SETTINGS_FILENAME
     if not path.exists():
         return Settings()
@@ -184,9 +203,15 @@ def load_settings(*, base_dir: Path | None = None) -> Settings:
         raw_text = path.read_text(encoding="utf-8")
         data = json.loads(raw_text)
         if not isinstance(data, dict):
+            _record_warning(
+                "Warning: config.json root is not an object; reset to default settings."
+            )
             return Settings()
         return _settings_from_dict(data)
-    except Exception:
+    except Exception as exc:
+        _record_warning(
+            f"Warning: config.json invalid ({type(exc).__name__}); using default settings."
+        )
         return Settings()
 
 
@@ -217,7 +242,7 @@ def save_key(
         raise PolicyError("CREDENTIAL_STORE_FAILED", "Credential protector did not encrypt key.")
 
     path = config_dir(base_dir) / KEY_FILENAME
-    _atomic_write_bytes(path, bytes(blob))
+    _atomic_write_bytes(path, bytes(blob), private=True)
 
 
 def load_key(
@@ -225,18 +250,26 @@ def load_key(
     base_dir: Path | None = None,
     unprotect_fn: UnprotectFn | None = None,
 ) -> str | None:
-    """Load DPAPI-protected API key; returns None if missing, corrupt, or unavailable."""
+    """Load DPAPI-protected API key; warns and returns None if corrupt or unavailable."""
     path = config_dir(base_dir) / KEY_FILENAME
     if not path.exists():
         return None
     try:
         blob = path.read_bytes()
         if not blob:
+            _record_warning("Warning: saved key.dpapi is empty; please re-enter your API key.")
             return None
         unprotector = unprotect_fn or _default_dpapi_unprotect
         plain = unprotector(blob).decode("utf-8").strip()
-        return plain or None
-    except Exception:
+        if not plain:
+            _record_warning("Warning: saved key.dpapi was blank; please re-enter your API key.")
+            return None
+        return plain
+    except Exception as exc:
+        _record_warning(
+            f"Warning: saved API key could not be decrypted ({type(exc).__name__}); "
+            "please re-enter your API key."
+        )
         return None
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -186,6 +187,39 @@ def _map_status_error(exc: APIStatusError) -> ProviderError:
     )
 
 
+def _invoke_interruptible(
+    fn: Callable[[], Any],
+    cancel: Cancel,
+    on_cancel_close: Callable[[], None],
+) -> Any:
+    """Run blocking SDK call on a helper thread so cancel.set() aborts immediately."""
+    check_cancel(cancel)
+    result_box: list[Any] = []
+    error_box: list[BaseException] = []
+    done = threading.Event()
+
+    def _runner() -> None:
+        try:
+            result_box.append(fn())
+        except BaseException as exc:  # noqa: BLE001
+            error_box.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_runner, daemon=True)
+    worker.start()
+    while not done.wait(0.05):
+        if cancel.is_set():
+            on_cancel_close()
+            raise Cancelled("CANCELLED", "Run cancelled by user.")
+    if cancel.is_set() and error_box:
+        on_cancel_close()
+        raise Cancelled("CANCELLED", "Run cancelled by user.")
+    if error_box:
+        raise error_box[0]
+    return result_box[0]
+
+
 class DeepSeekClient:
     """Official DeepSeek OpenAI-compatible client with budget reservations and bounded retries."""
 
@@ -239,9 +273,16 @@ class DeepSeekClient:
                 kwargs["tool_choice"] = "auto"
 
             try:
-                response = self._client.chat.completions.create(**kwargs)
+                response = _invoke_interruptible(
+                    lambda kw=kwargs: self._client.chat.completions.create(**kw),
+                    cancel,
+                    self.close,
+                )
+            except Cancelled:
+                self._budget.settle(reservation, None, charge_estimate=False)
+                raise
             except APITimeoutError as exc:
-                self._budget.settle(reservation, None)
+                self._budget.settle(reservation, None, charge_estimate=True)
                 last_err = ProviderError(
                     "NETWORK_TIMEOUT",
                     "DeepSeek request timed out.",
@@ -252,7 +293,7 @@ class DeepSeekClient:
                 self._sleep_backoff(attempt, None, cancel)
                 continue
             except APIConnectionError as exc:
-                self._budget.settle(reservation, None)
+                self._budget.settle(reservation, None, charge_estimate=False)
                 last_err = ProviderError(
                     "PROVIDER_UNAVAILABLE",
                     "DeepSeek network connection failed.",
@@ -263,7 +304,7 @@ class DeepSeekClient:
                 self._sleep_backoff(attempt, None, cancel)
                 continue
             except APIStatusError as exc:
-                self._budget.settle(reservation, None)
+                self._budget.settle(reservation, None, charge_estimate=False)
                 mapped = _map_status_error(exc)
                 if not mapped.retryable or attempt >= MAX_RETRY_ATTEMPTS:
                     raise mapped from exc
@@ -272,14 +313,14 @@ class DeepSeekClient:
                 self._sleep_backoff(attempt, retry_after, cancel)
                 continue
             except Exception as exc:
-                self._budget.settle(reservation, None)
+                self._budget.settle(reservation, None, charge_estimate=False)
                 raise ProviderError(
                     "PROVIDER_PROTOCOL",
                     f"Unexpected provider client error: {type(exc).__name__}",
                 ) from exc
 
             turn = _parse_response(response)
-            self._budget.settle(reservation, turn.usage)
+            self._budget.settle(reservation, turn.usage, charge_estimate=True)
             return turn
 
         assert last_err is not None
@@ -311,15 +352,30 @@ def probe(
     """Perform a small explicit opt-in probe against DeepSeek official API."""
     check_cancel(cancel)
     client = (client_factory or _build_openai_client)(key)
+
+    def _close_probe() -> None:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
+
     try:
         try:
-            response = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "Reply with OK."}],
-                max_tokens=16,
-                stream=False,
-                extra_body={"thinking": {"type": "disabled"}},
+            response = _invoke_interruptible(
+                lambda: client.chat.completions.create(
+                    model=model,
+                    messages=[{"role": "user", "content": "Reply with OK."}],
+                    max_tokens=16,
+                    stream=False,
+                    extra_body={"thinking": {"type": "disabled"}},
+                ),
+                cancel,
+                _close_probe,
             )
+        except Cancelled:
+            raise
         except APIStatusError as exc:
             raise _map_status_error(exc) from exc
         except APITimeoutError as exc:
@@ -330,9 +386,4 @@ def probe(
         turn = _parse_response(response)
         return turn.usage or Usage(input_tokens=0, output_tokens=0, cached_input_tokens=None)
     finally:
-        close_fn = getattr(client, "close", None)
-        if callable(close_fn):
-            try:
-                close_fn()
-            except Exception:
-                pass
+        _close_probe()

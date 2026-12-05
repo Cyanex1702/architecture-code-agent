@@ -880,3 +880,434 @@ def test_engine_protocol_stalls_repair_cap_and_error_paths(
     )
     assert r_rep.status == RunStatus.PARTIAL
     assert "repair cycles" in r_rep.reason
+
+
+def test_engine_real_http_and_real_runner_multi_turn_plan_and_verify_gate(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    """Integration test for Bug 1 (.pytest_cache), Bug 2 (PLAN turns), Bug 9 (VERIFY gate)."""
+    import copy
+    import sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import httpx
+    from openai import OpenAI
+
+    from agent_app.llm import DeepSeekClient
+    from agent_app.workspace import sha256_bytes
+
+    doc_p, view_p = tiny_fixture_paths
+    plan_payload = copy.deepcopy(_valid_plan_for_tiny())
+    plan_payload["verification_recipes"] = ["PY_TEST"]
+
+    buggy_app = "def add(a: int, b: int) -> int:\n    return a - b\n"
+    buggy_sha = sha256_bytes(buggy_app.encode("utf-8"))
+
+    responses_queue: list[dict] = [
+        # PLAN turns 1..4: four distinct read-only turns (regression for Bug 2 NO_PROGRESS)
+        {
+            "tool_calls": [
+                {
+                    "id": "hp1",
+                    "type": "function",
+                    "function": {
+                        "name": "read_architecture",
+                        "arguments": json.dumps(
+                            {"section": "requirements", "offset": 0, "limit": 5}
+                        ),
+                    },
+                }
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hp2",
+                    "type": "function",
+                    "function": {
+                        "name": "read_architecture",
+                        "arguments": json.dumps({"section": "components", "offset": 0, "limit": 5}),
+                    },
+                }
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hp3",
+                    "type": "function",
+                    "function": {
+                        "name": "read_architecture",
+                        "arguments": json.dumps({"section": "diagrams", "offset": 0, "limit": 5}),
+                    },
+                }
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hp4",
+                    "type": "function",
+                    "function": {
+                        "name": "read_source",
+                        "arguments": json.dumps(
+                            {"source": "views", "start_line": 1, "max_lines": 20}
+                        ),
+                    },
+                }
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hp5",
+                    "type": "function",
+                    "function": {
+                        "name": "submit_plan",
+                        "arguments": json.dumps({"expected_revision": 0, "plan": plan_payload}),
+                    },
+                }
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hp6",
+                    "type": "function",
+                    "function": {
+                        "name": "finish_phase",
+                        "arguments": json.dumps(
+                            {"phase": "PLAN", "summary": "Plan submitted.", "blockers": []}
+                        ),
+                    },
+                }
+            ]
+        },
+        # GENERATE: write files (app.py has intentional bug)
+        {
+            "tool_calls": [
+                {
+                    "id": "hg1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "README.md",
+                                "content": "# Tiny\nRun: python app.py\nTest: pytest\n",
+                                "expected_sha256": None,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "id": "hg2",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "Dockerfile",
+                                "content": "FROM python:3.11-slim\n",
+                                "expected_sha256": None,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "id": "hg3",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "requirements.txt",
+                                "content": "pytest==9.2.0\n",
+                                "expected_sha256": None,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "id": "hg4",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {"path": "app.py", "content": buggy_app, "expected_sha256": None}
+                        ),
+                    },
+                },
+                {
+                    "id": "hg5",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "tests/test_app.py",
+                                "content": (
+                                    "from app import add\n\n"
+                                    "def test_add_one():\n    assert add(1, 2) == 3\n\n"
+                                    "def test_add_two():\n    assert add(4, 5) == 9\n"
+                                ),
+                                "expected_sha256": None,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "id": "hg6",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "docs/traceability.csv",
+                                "content": "ID,Files\nFR-1,app.py\nASR-1,app.py\n",
+                                "expected_sha256": None,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "id": "hg7",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "docs/architecture-decisions.md",
+                                "content": "# Decisions\nUse SQLite.\n",
+                                "expected_sha256": None,
+                            }
+                        ),
+                    },
+                },
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hg8",
+                    "type": "function",
+                    "function": {
+                        "name": "update_todo",
+                        "arguments": json.dumps(
+                            {
+                                "todo_id": "TODO-1",
+                                "status": "done",
+                                "evidence": ["app.py"],
+                                "expected_revision": 1,
+                            }
+                        ),
+                    },
+                },
+                {
+                    "id": "hg9",
+                    "type": "function",
+                    "function": {
+                        "name": "update_todo",
+                        "arguments": json.dumps(
+                            {
+                                "todo_id": "TODO-2",
+                                "status": "done",
+                                "evidence": ["tests/test_app.py"],
+                                "expected_revision": 2,
+                            }
+                        ),
+                    },
+                },
+            ]
+        },
+        {
+            "tool_calls": [
+                {
+                    "id": "hg10",
+                    "type": "function",
+                    "function": {
+                        "name": "finish_phase",
+                        "arguments": json.dumps(
+                            {"phase": "GENERATE", "summary": "Generated files.", "blockers": []}
+                        ),
+                    },
+                }
+            ]
+        },
+        # VERIFY turn 1: real pytest fails!
+        {
+            "tool_calls": [
+                {
+                    "id": "hv1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_command",
+                        "arguments": json.dumps({"recipe": "PY_TEST", "timeout_seconds": 60}),
+                    },
+                }
+            ]
+        },
+        # VERIFY turn 2: fix app.py
+        {
+            "tool_calls": [
+                {
+                    "id": "hv2",
+                    "type": "function",
+                    "function": {
+                        "name": "edit_file",
+                        "arguments": json.dumps(
+                            {
+                                "path": "app.py",
+                                "old": "return a - b",
+                                "new": "return a + b",
+                                "expected_sha256": buggy_sha,
+                            }
+                        ),
+                    },
+                }
+            ]
+        },
+        # VERIFY turn 3: premature finish_phase(VERIFY) BEFORE rerunning PY_TEST (Bug 9 regression!)
+        {
+            "tool_calls": [
+                {
+                    "id": "hv3",
+                    "type": "function",
+                    "function": {
+                        "name": "finish_phase",
+                        "arguments": json.dumps(
+                            {"phase": "VERIFY", "summary": "Fixed without retest!", "blockers": []}
+                        ),
+                    },
+                }
+            ]
+        },
+        # VERIFY turn 4: gate rejected hv3 -> model runs PY_TEST (real pytest passes 2 passed!)
+        {
+            "tool_calls": [
+                {
+                    "id": "hv4",
+                    "type": "function",
+                    "function": {
+                        "name": "run_command",
+                        "arguments": json.dumps({"recipe": "PY_TEST", "timeout_seconds": 60}),
+                    },
+                }
+            ]
+        },
+        # VERIFY turn 5: finish_phase(VERIFY) succeeds!
+        {
+            "tool_calls": [
+                {
+                    "id": "hv5",
+                    "type": "function",
+                    "function": {
+                        "name": "finish_phase",
+                        "arguments": json.dumps(
+                            {"phase": "VERIFY", "summary": "Verified 2 passed.", "blockers": []}
+                        ),
+                    },
+                }
+            ]
+        },
+    ]
+
+    class _MockOpenAIHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            turn_spec = responses_queue.pop(0)
+            body = json.dumps(
+                {
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": "deepseek-v4-pro",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": turn_spec["tool_calls"],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 120,
+                        "completion_tokens": 40,
+                        "total_tokens": 160,
+                    },
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    class _LocalPytestRunner(CommandRunner):
+        """Real subprocess CommandRunner using current test interpreter as project venv python."""
+
+        def __init__(self, ws, cancel, approve, emit, redactor, allow_execution, rem) -> None:
+            super().__init__(
+                ws,
+                cancel,
+                approve,
+                emit,
+                redactor,
+                allow_execution=allow_execution,
+                remaining_seconds_fn=rem,
+                python_executable=Path(sys.executable),
+            )
+
+        def _venv_python(self) -> Path:
+            # Also seed .pytest_cache inside project/ to verify Bug 1 exclusion under real runs
+            cache_file = self._workspace.project / ".pytest_cache" / "v" / "cache" / "lastfailed"
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text("{}", encoding="utf-8")
+            return Path(sys.executable)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockOpenAIHandler)
+    port = server.server_address[1]
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        engine = AgentEngine(
+            lambda key, settings, budget, emit: DeepSeekClient(
+                key,
+                settings,
+                budget,
+                emit,
+                client_factory=lambda k: OpenAI(
+                    api_key=k,
+                    base_url=f"http://127.0.0.1:{port}/v1",
+                    max_retries=0,
+                    http_client=httpx.Client(trust_env=False),
+                ),
+            ),
+            lambda _ev: None,
+            lambda _req: True,
+            runner_factory=_LocalPytestRunner,
+        )
+        res = engine.run(
+            RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=True),
+            "sk-local-http-test-123456",
+            threading.Event(),
+        )
+        assert res.status == RunStatus.SUCCESS, res.reason
+        assert responses_queue == []
+        assert res.root is not None
+        ver_json = json.loads(
+            (res.root / ".agent" / "verification.json").read_text(encoding="utf-8")
+        )
+        assert ver_json["test_valid"] is True
+        assert ver_json["test_count"] == 2
+        assert ver_json["blocking_reasons"] == []
+    finally:
+        server.shutdown()
+        server.server_close()

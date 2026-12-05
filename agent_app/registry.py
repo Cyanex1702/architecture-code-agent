@@ -137,11 +137,7 @@ class ToolRegistry:
     def schemas(self, phase: Phase) -> list[Json]:
         """Return OpenAI tool definitions allowed in the given phase."""
         allowed = _PHASE_ALLOWED_TOOLS.get(phase, frozenset())
-        return [
-            copy.deepcopy(s)
-            for s in self._all_schemas
-            if s["function"]["name"] in allowed
-        ]
+        return [copy.deepcopy(s) for s in self._all_schemas if s["function"]["name"] in allowed]
 
     def completion_candidate(self) -> Json | None:
         return copy.deepcopy(self._completion_candidate)
@@ -298,8 +294,10 @@ class ToolRegistry:
             )
         res = self._runner.run(recipe, timeout_seconds)
         self._record_command(res)
-        if res.evidence_id and res.exit_code == 0 and not (
-            res.skipped or res.timed_out or res.cancelled
+        if (
+            res.evidence_id
+            and res.exit_code == 0
+            and not (res.skipped or res.timed_out or res.cancelled)
         ):
             self._plan.register_evidence(res.evidence_id)
 

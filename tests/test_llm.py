@@ -404,3 +404,80 @@ def test_llm_dict_usage_and_probe_timeout_and_connection_errors() -> None:
     with pytest.raises(ProviderError) as e_co:
         probe("sk-12345678", "deepseek-v4-pro", threading.Event(), client_factory=ConnProbeClient)
     assert e_co.value.code == "PROVIDER_UNAVAILABLE"
+
+
+def test_failed_http_calls_charge_zero_tokens_and_hung_server_cancels_fast() -> None:
+    import socket
+    import time
+    from decimal import Decimal
+
+    # Bug 11: 401, 429, 503, and connection errors must charge 0 tokens and $0 cost
+    for status_code in (401, 503):
+
+        class ErrClient:
+            def __init__(self, _k: str, code: int = status_code) -> None:
+                self._code = code
+                self.chat = SimpleNamespace(completions=self)
+
+            def create(self, **_kw):
+                raise _status_error(self._code, "err", headers={"Retry-After": "0.01"})
+
+        b = Budget(Settings())
+        c = DeepSeekClient("sk-12345678", Settings(), b, lambda _e: None, client_factory=ErrClient)
+        with pytest.raises(ProviderError):
+            c.complete([{"role": "user", "content": "hello"}], [], 1024, threading.Event())
+        assert b.total_tokens == 0
+        assert b.estimated_cost_usd == Decimal("0")
+
+    # Bug 6: Hung TCP server cancelled via Stop in < 1.5s (not 60s!)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    port = srv.getsockname()[1]
+    accepted: list[socket.socket] = []
+
+    def accept_and_hang() -> None:
+        try:
+            conn, _ = srv.accept()
+            accepted.append(conn)
+            time.sleep(10)
+        except OSError:
+            pass
+
+    t_srv = threading.Thread(target=accept_and_hang, daemon=True)
+    t_srv.start()
+
+    from openai import OpenAI
+
+    def hung_factory(k: str) -> OpenAI:
+        t_out = httpx.Timeout(60.0, connect=5.0)
+        return OpenAI(
+            api_key=k,
+            base_url=f"http://127.0.0.1:{port}/v1",
+            max_retries=0,
+            timeout=t_out,
+            http_client=httpx.Client(trust_env=False, timeout=t_out),
+        )
+
+    cancel = threading.Event()
+    threading.Timer(0.15, cancel.set).start()
+    t0 = time.monotonic()
+    client = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        Budget(Settings()),
+        lambda _e: None,
+        client_factory=hung_factory,
+    )
+    try:
+        with pytest.raises(Cancelled):
+            client.complete([{"role": "user", "content": "hi"}], [], 512, cancel)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.5, f"Cancellation took too long: {elapsed:.2f}s"
+    finally:
+        for conn in accepted:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        srv.close()

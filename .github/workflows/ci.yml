@@ -25,7 +25,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-dev.txt
-      - name: Lint
-        run: python -m ruff check .
+      - name: Lint and format check
+        run: |
+          python -m ruff check .
+          python -m ruff format --check .
       - name: Test with coverage
         run: python -m pytest --cov=agent_app --cov-branch --cov-report=term-missing

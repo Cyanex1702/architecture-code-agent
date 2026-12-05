@@ -9,7 +9,13 @@ from pathlib import Path
 
 from .errors import PolicyError
 from .models import Json, ToolResult
-from .workspace import EXCLUDED_SCAN_DIRS, Workspace, normalize_lf, sha256_bytes
+from .workspace import (
+    EXCLUDED_SCAN_DIRS,
+    EXCLUDED_SCAN_FILES,
+    Workspace,
+    normalize_lf,
+    sha256_bytes,
+)
 
 MAX_TOOL_RESULT_BYTES = 24 * 1024  # 24 KiB
 
@@ -38,7 +44,7 @@ def list_dir(ws: Workspace, path: str, depth: int, offset: int, limit: int) -> T
 
         kept_dirs: list[str] = []
         for dname in sorted(dirnames):
-            if dname in EXCLUDED_SCAN_DIRS or dname == ".agent":
+            if dname in EXCLUDED_SCAN_DIRS or dname == ".agent" or dname.endswith(".egg-info"):
                 continue
             dpath = dp / dname
             try:
@@ -54,6 +60,8 @@ def list_dir(ws: Workspace, path: str, depth: int, offset: int, limit: int) -> T
         dirnames[:] = kept_dirs
 
         for fname in sorted(filenames):
+            if fname in EXCLUDED_SCAN_FILES or fname.endswith((".pyc", ".pyo")):
+                continue
             fpath = dp / fname
             try:
                 st = os.lstat(fpath)

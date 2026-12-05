@@ -116,3 +116,58 @@ def test_parse_diagram_standalone() -> None:
     assert diag["view"] == "ScenarioView"
     assert diag["declared_kind"] == "UseCase"
     assert len(diag["entities"]) == 1
+
+
+def test_qa_regressions_sequence_messages_usecase_edges_and_package_classes(
+    space_fractions_paths: tuple[Path, Path],
+) -> None:
+    _doc_path, views_path = space_fractions_paths
+    text = views_path.read_text(encoding="utf-8")
+    diagrams, _warnings = extract_diagrams(text, "views")
+    by_name = {d["name"]: d for d in diagrams}
+
+    # Bug 4: EndUser -- (PlayGame) must not be treated as "end" activity step
+    uc = by_name["UseCaseDiagram"]
+    assert uc["inferred_kind"] == "UseCase"
+    assert uc["activity_steps"] == []
+    assert len(uc["edges"]) == 4
+    assert {(e["source"], e["target"]) for e in uc["edges"]} == {
+        ("EndUser", "PlayGame"),
+        ("EndUser", "ViewScore"),
+        ("EndUser", "ViewHelp"),
+        ("Admin", "UpdateQuestions"),
+    }
+
+    # Bug 3: Sequence/Collaboration messages without spaces around ->> must all be parsed
+    msg_counts = [
+        len(by_name["SequenceDiagram1"]["messages"]),
+        len(by_name["SequenceDiagram2"]["messages"]),
+        len(by_name["CollaborationDiagram1"]["messages"]),
+        len(by_name["CollaborationDiagram2"]["messages"]),
+    ]
+    assert msg_counts == [8, 2, 8, 2]
+    for dname in (
+        "SequenceDiagram1",
+        "SequenceDiagram2",
+        "CollaborationDiagram1",
+        "CollaborationDiagram2",
+    ):
+        assert by_name[dname]["inferred_kind"] == "Sequence"
+
+    # Zero unknown lines across all 13 Space Fractions diagrams
+    for d in diagrams:
+        assert d["unknown_lines"] == [], (
+            f"Unexpected unknown_lines in {d['name']}: {d['unknown_lines']}"
+        )
+
+    # Bug 19: PackageDiagram keeps both packages and same-named nested classes
+    pkg_diag = by_name["PackageDiagram"]
+    pkgs = {e["name"] for e in pkg_diag["entities"] if e["kind"] == "package"}
+    classes = {(e["name"], e["scope"]) for e in pkg_diag["entities"] if e["kind"] == "class"}
+    assert pkgs == {"Game", "User", "Admin"}
+    assert classes == {
+        ("Game", "Game"),
+        ("Question", "Game"),
+        ("User", "User"),
+        ("Admin", "Admin"),
+    }

@@ -24,6 +24,34 @@ _FILE_PATH_RE = re.compile(
     r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:ya?ml|proto|sql|csv|md|json|txt))\b"
 )
 _COMPONENT_BULLET_RE = re.compile(r"^\s*[-*]\s+([A-Za-z0-9_]+Component)\s*:\s*(.+)$")
+_GENERIC_COMPONENT_BULLET_RE = re.compile(
+    r"^\s*[-*]\s+\*{0,2}([A-Z][A-Za-z0-9_]{1,60})\*{0,2}\s*:\s*(.+)$"
+)
+_NON_COMPONENT_LABELS = frozenset(
+    {
+        "SLO",
+        "RTO",
+        "RPO",
+        "Scope",
+        "Approach",
+        "Validation",
+        "Justification",
+        "Mitigations",
+        "Note",
+        "Warning",
+    }
+)
+_GENERIC_COMPONENT_HEADINGS = frozenset(
+    {
+        "components",
+        "component",
+        "component overview",
+        "architecture overview",
+        "detailed technical design",
+        "component design",
+        "system components",
+    }
+)
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 
 
@@ -669,8 +697,22 @@ def preprocess(
         return comp_map[name]
 
     doc_lines = doc_norm.split("\n")
+    in_component_list_sec = False
     for idx, line in enumerate(doc_lines, start=1):
+        stripped_ln = line.strip()
+        if stripped_ln.startswith("#"):
+            hdr_low = stripped_ln.lstrip("#").strip().lower()
+            in_component_list_sec = "component" in hdr_low or "architecture overview" in hdr_low
+            continue
         m_cb = _COMPONENT_BULLET_RE.match(line)
+        if not m_cb and in_component_list_sec:
+            m_gen = _GENERIC_COMPONENT_BULLET_RE.match(line)
+            if (
+                m_gen
+                and m_gen.group(1) not in _NON_COMPONENT_LABELS
+                and not re.match(r"^A\d+$", m_gen.group(1))
+            ):
+                m_cb = m_gen
         if m_cb:
             cname, resp = m_cb.groups()
             ref_cb = {"source_id": "documentation", "start_line": idx, "end_line": idx}
@@ -687,12 +729,18 @@ def preprocess(
         if sec["source_refs"][0]["source_id"] != "documentation":
             continue
         heading = sec["heading"]
+        heading_clean = heading.strip()
         lvl = sec["level"]
         if lvl == 1:
             current_comp = None
             in_tech_opts = in_rec_stack = in_resp = False
-        elif lvl == 2 and ("Component" in heading or heading in comp_map):
-            current_comp = ensure_comp(heading.strip(), sec["source_refs"][0])
+        elif lvl == 2:
+            if heading_clean.lower() in _GENERIC_COMPONENT_HEADINGS:
+                current_comp = None
+            elif "Component" in heading_clean or heading_clean in comp_map:
+                current_comp = ensure_comp(heading_clean, sec["source_refs"][0])
+            else:
+                current_comp = None
             in_tech_opts = in_rec_stack = in_resp = False
         elif lvl >= 3 and current_comp is not None:
             hl = heading.lower()
@@ -886,8 +934,7 @@ def preprocess(
                 {
                     "id": f"OBS-{len(observations) + 1:03d}",
                     "text": (
-                        f"Diagram {diag['id']} ({diag['name']}): "
-                        f"actors={actors}, usecases={ucs}."
+                        f"Diagram {diag['id']} ({diag['name']}): actors={actors}, usecases={ucs}."
                     ),
                     "source_refs": diag["source_refs"],
                 }

@@ -36,26 +36,28 @@ _USECASE_RE = re.compile(
     r'^usecase\s+(?:"([^"]+)"|([A-Za-z0-9_]+))(?:\s+as\s+\(?([A-Za-z0-9_]+)\)?)?\s*$'
 )
 _BLOCK_OPEN_RE = re.compile(
-    r'^(rectangle|package|node|component|artifact|namespace|frame|cloud|database)\s+'
+    r"^(rectangle|package|node|component|artifact|namespace|frame|cloud|database)\s+"
     r'(?:"([^"]+)"|([A-Za-z0-9_.-]+))(?:\s+as\s+([A-Za-z0-9_]+))?\s*\{\s*$'
 )
 _CLASS_OPEN_RE = re.compile(
-    r'^(class|interface|enum|abstract\s+class)\s+([A-Za-z0-9_]+)(?:\s+as\s+([A-Za-z0-9_]+))?\s*\{\s*$'
+    r"^(class|interface|enum|abstract\s+class)\s+([A-Za-z0-9_]+)(?:\s+as\s+([A-Za-z0-9_]+))?\s*\{\s*$"
 )
 _SIMPLE_DECL_RE = re.compile(
-    r'^(participant|state|package|artifact|component|node|rectangle|object|class|entity|boundary|control|database)\s+'
+    r"^(participant|state|package|artifact|component|node|rectangle|object|class|entity|boundary|control|database)\s+"
     r'(?:"([^"]+)"|([A-Za-z0-9_.-]+))(?:\s+as\s+(?:"([^"]+)"|([A-Za-z0-9_]+)))?\s*$'
 )
 _NOTE_RE = re.compile(r"^note\s+.*$", re.IGNORECASE)
 _ACTIVITY_STEP_RE = re.compile(r"^:(.+?);\s*$")
 _ACTIVITY_KW_RE = re.compile(
-    r"^(start|stop|end|if\s*\(|else\b|endif\b|while\s*\(|endwhile\b|repeat\b)", re.I
+    r"^(?:(?:start|stop|end)\s*$|if\s*\(|else\b|endif\b|while\s*\(|endwhile\b|repeat\b)",
+    re.I,
 )
 
+_ENDPOINT_PAT = r'(?:\[\*\]|\([^)\r\n]+\)|"[^"\r\n]+"|[A-Za-z0-9_.]+)'
 _ARROW_RE = re.compile(
-    r"^(.+?)\s+"
-    r"(<\|--|--\|>|\*--|--\*|o--|--o|<<--|<<-|->>|-->>|<-+|-+>|<\.\.|\.\.>|<-|->|--|\.\.)"
-    r"\s+(.+?)"
+    rf"^({_ENDPOINT_PAT})\s*"
+    r"(<\|--|--\|>|\*--|--\*|o--|--o|<<--|<<-|->>|-->>|<--+|--+>|<\.\.|\.\.>|<-|->|--|\.\.)"
+    rf"\s*({_ENDPOINT_PAT})"
     r"(?:\s*:\s*(.+))?$"
 )
 
@@ -142,7 +144,8 @@ def _parse_diagram_internal(
     lines = raw.replace("\r\n", "\n").split("\n")
     name: str | None = None
     entities: list[Json] = []
-    entity_by_key: dict[str, Json] = {}
+    entity_by_key: dict[tuple[str, str], Json] = {}
+    known_endpoints: set[str] = set()
     edges: list[Json] = []
     messages: list[Json] = []
     transitions: list[Json] = []
@@ -170,7 +173,7 @@ def _parse_diagram_internal(
         idx: int,
     ) -> Json:
         nonlocal ent_counter
-        key = alias or ent_name
+        key = (kind, alias or ent_name)
         if key in entity_by_key:
             return entity_by_key[key]
         ent_counter += 1
@@ -185,9 +188,11 @@ def _parse_diagram_internal(
             "source_refs": mk_ref(idx),
         }
         entities.append(ent)
-        entity_by_key[ent_name] = ent
+        entity_by_key[(kind, ent_name)] = ent
+        known_endpoints.add(ent_name)
         if alias:
-            entity_by_key[alias] = ent
+            entity_by_key[(kind, alias)] = ent
+            known_endpoints.add(alias)
         return ent
 
     for idx, line in enumerate(lines):
@@ -320,7 +325,7 @@ def _parse_diagram_internal(
             dst_tok = _strip_quotes_parens(raw_dst)
             lbl_clean = lbl.strip() if lbl else None
 
-            if src_tok != "[*]" and src_tok not in entity_by_key:
+            if src_tok != "[*]" and src_tok not in known_endpoints:
                 warnings.append(
                     {
                         "code": "UNRESOLVED_EDGE_ENDPOINT",
@@ -329,7 +334,7 @@ def _parse_diagram_internal(
                         "source_refs": mk_ref(idx),
                     }
                 )
-            if dst_tok != "[*]" and dst_tok not in entity_by_key:
+            if dst_tok != "[*]" and dst_tok not in known_endpoints:
                 warnings.append(
                     {
                         "code": "UNRESOLVED_EDGE_ENDPOINT",
@@ -346,8 +351,7 @@ def _parse_diagram_internal(
                 or any(e["kind"] == "state" for e in entities)
             )
             is_msg = op in {"->>", "-->>", "->"} or (
-                not is_state
-                and (declared_kind or "").lower() in {"sequence", "collaboration"}
+                not is_state and (declared_kind or "").lower() in {"sequence", "collaboration"}
             )
             if is_state:
                 trans_order += 1

@@ -14,6 +14,7 @@ from agent_app.config import (
     delete_key,
     load_key,
     load_settings,
+    pop_config_warnings,
     resolve_key,
     save_key,
     save_settings,
@@ -46,11 +47,17 @@ def test_settings_defaults_and_roundtrip(tmp_path: Path) -> None:
 
 
 def test_corrupt_settings_falls_back_to_defaults(tmp_path: Path) -> None:
+    pop_config_warnings()
     (tmp_path / "config.json").write_text("{not-json", encoding="utf-8")
     assert load_settings(base_dir=tmp_path) == Settings()
+    w1 = pop_config_warnings()
+    assert any("config.json invalid" in w for w in w1)
+    assert pop_config_warnings() == []
 
     (tmp_path / "config.json").write_text('{"max_calls": -5}', encoding="utf-8")
     assert load_settings(base_dir=tmp_path) == Settings()
+    w2 = pop_config_warnings()
+    assert any("config.json invalid" in w for w in w2)
 
 
 @pytest.mark.parametrize(
@@ -88,9 +95,12 @@ def test_dpapi_fake_roundtrip_and_no_plaintext(tmp_path: Path) -> None:
     assert secret.encode("utf-8") not in blob
     assert load_key(base_dir=tmp_path, unprotect_fn=fake_unprotect) == secret
 
-    # Corrupt blob fails safe to None
+    # Corrupt blob fails safe to None and records warning
+    pop_config_warnings()
     (tmp_path / "key.dpapi").write_bytes(b"corrupt")
     assert load_key(base_dir=tmp_path, unprotect_fn=fake_unprotect) is None
+    key_warns = pop_config_warnings()
+    assert any("saved API key could not be decrypted" in w for w in key_warns)
 
     # Forget deletes file
     save_key(secret, base_dir=tmp_path, protect_fn=fake_protect)
