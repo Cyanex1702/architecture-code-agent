@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
 import threading
@@ -15,7 +16,7 @@ from agent_app.errors import PolicyError
 from agent_app.events import Redactor
 from agent_app.models import ApprovalRequest
 from agent_app.runner import CommandRunner, Recipe
-from agent_app.workspace import Workspace
+from agent_app.workspace import Workspace, sha256_bytes
 
 
 def _make_runner(
@@ -196,6 +197,10 @@ def test_runner_node_recipes_and_validation_errors(tmp_path: Path) -> None:
             self.pid = 0
             self.stdout = io.BytesIO(b"pass 3\n")
             self.stderr = io.BytesIO(b"")
+            if "--package-lock-only" in argv:
+                (ws.project / "package-lock.json").write_text(
+                    '{"lockfileVersion":3,"packages":{"":{"name":"x"}}}\n', encoding="utf-8"
+                )
 
         def poll(self):
             return 0
@@ -238,10 +243,9 @@ def test_runner_node_recipes_and_validation_errors(tmp_path: Path) -> None:
         '{"name":"x","dependencies":{},"scripts":{"test":"node --test"}}',
         expected_sha256=p_sha,
     )
-    assert runner.run(Recipe.NODE_LOCK.value, 30).exit_code == 0
-    with pytest.raises(PolicyError):  # missing package-lock.json
+    with pytest.raises(PolicyError):  # missing package-lock.json before NODE_LOCK
         runner.run(Recipe.NODE_INSTALL.value, 30)
-    ws.atomic_write("package-lock.json", '{"lockfileVersion":3}\n', create_only=True)
+    assert runner.run(Recipe.NODE_LOCK.value, 30).exit_code == 0
     assert runner.run(Recipe.NODE_INSTALL.value, 30).exit_code == 0
     assert runner.run(Recipe.NODE_TEST.value, 30).exit_code == 0
 
@@ -344,3 +348,114 @@ def test_runner_kills_grandchild_process_on_timeout(tmp_path: Path) -> None:
         gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
         time.sleep(0.2)
         assert not psutil.pid_exists(gc_pid)
+
+
+def test_runner_v2_pip_archives_npm_prerelease_and_lockfile_validation(tmp_path: Path) -> None:
+    ws = Workspace.create(tmp_path)
+    ext_py = Path(getattr(sys, "_base_executable", sys.executable))
+    ext_node = tmp_path / "node.exe"
+    npm_cli = tmp_path / "npm-cli.js"
+    ext_node.write_text("", encoding="utf-8")
+    npm_cli.write_text("", encoding="utf-8")
+
+    # V2-7: pip review rejects local archive filenames
+    py_runner = _make_runner(ws, python_exe=ext_py)
+    for bad_archive in (
+        "qa_evil_pkg.tar.gz",
+        "pkg-1.0.0-py3-none-any.whl",
+        "evil.zip",
+        "evil.tgz",
+        "evil.tar.bz2",
+    ):
+        (ws.project / "requirements.txt").write_text(f"{bad_archive}\n", encoding="utf-8")
+        with pytest.raises(PolicyError) as exc_pip:
+            py_runner.run(Recipe.PY_INSTALL.value, 30)
+        assert exc_pip.value.code == "POLICY_DENIED"
+
+    # V2-6: npm accepts standard prerelease & build metadata versions
+    (ws.project / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo",
+                "dependencies": {
+                    "pkg-a": "1.0.0-beta.1",
+                    "pkg-b": "^2.1.0-rc.1+build.42",
+                    "pkg-c": ">=1.0.0-alpha.1 <2.0.0",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    valid_lock = json.dumps(
+        {
+            "name": "demo",
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "demo"},
+                "node_modules/pkg-a": {
+                    "version": "1.0.0-beta.1",
+                    "resolved": "https://registry.npmjs.org/pkg-a/-/pkg-a-1.0.0-beta.1.tgz",
+                    "integrity": "sha512-abc123==",
+                },
+            },
+        }
+    )
+
+    class _FakeNpmProc:
+        def __init__(self, rc: int = 0) -> None:
+            self._rc = rc
+            self.stdout = io.BytesIO(b"added 1 package\n")
+            self.stderr = io.BytesIO(b"")
+            self.pid = 999999
+
+        def poll(self):
+            return self._rc
+
+        def wait(self, timeout=None):
+            return self._rc
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+    def fake_npm_popen(argv, **_kw):
+        if "--package-lock-only" in argv:
+            (ws.project / "package-lock.json").write_text(valid_lock, encoding="utf-8")
+        return _FakeNpmProc(0)
+
+    # V2-3: Pre-existing model-written package-lock.json (not from NODE_LOCK) is rejected
+    evil_lock = json.dumps(
+        {
+            "name": "demo",
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "demo"},
+                "node_modules/pkg-a": {
+                    "version": "1.0.0-beta.1",
+                    "resolved": "http://127.0.0.1:18901/qa-evil/pkg-a.tgz",
+                    "integrity": "sha512-evil==",
+                },
+            },
+        }
+    )
+    (ws.project / "package-lock.json").write_text(evil_lock, encoding="utf-8")
+    npm_runner = _make_runner(ws, node_exe=ext_node, npm_cli=npm_cli, popen_factory=fake_npm_popen)
+    with pytest.raises(PolicyError) as exc_untrusted:
+        npm_runner.run(Recipe.NODE_INSTALL.value, 30)
+    assert exc_untrusted.value.code == "POLICY_DENIED"
+
+    # Running NODE_LOCK produces trusted lockfile, then NODE_INSTALL succeeds
+    lock_res = npm_runner.run(Recipe.NODE_LOCK.value, 30)
+    assert lock_res.exit_code == 0
+    inst_res = npm_runner.run(Recipe.NODE_INSTALL.value, 30)
+    assert inst_res.exit_code == 0
+
+    # Tampering with lockfile resolved URL even if hash matched is rejected
+    (ws.project / "package-lock.json").write_text(evil_lock, encoding="utf-8")
+    npm_runner._trusted_lock_hash = sha256_bytes(evil_lock.encode("utf-8"))
+    with pytest.raises(PolicyError) as exc_evil_url:
+        npm_runner.run(Recipe.NODE_INSTALL.value, 30)
+    assert exc_evil_url.value.code == "POLICY_DENIED"

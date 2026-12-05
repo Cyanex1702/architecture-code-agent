@@ -244,8 +244,18 @@ def test_qa_regressions_pytest_cache_excluded_permissions_and_rc_files(
     assert snap_after["manifest_hash"] == snap_before
     assert list(snap_after["files"].keys()) == ["app.py"]
 
-    # Bug 8: .npmrc / pip.conf / .pypirc blocked from model file tools
-    for bad_rc in (".npmrc", ".yarnrc", ".yarnrc.yml", "pip.conf", "pip.ini", ".pypirc"):
+    # Bug 8 & V2-3: .npmrc / pip.conf / .pypirc and host-managed lockfiles blocked from writes
+    for bad_rc in (
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        "pip.conf",
+        "pip.ini",
+        ".pypirc",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+    ):
         with pytest.raises(PolicyError) as exc:
             ws.resolve(bad_rc, write=True)
         assert exc.value.code == "PATH_DENIED"

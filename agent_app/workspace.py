@@ -53,6 +53,7 @@ EXCLUDED_SCAN_DIRS = frozenset(
     }
 )
 EXCLUDED_SCAN_FILES = frozenset({".coverage"})
+PROTECTED_LOCKFILES = frozenset({"package-lock.json", "npm-shrinkwrap.json", "yarn.lock"})
 
 WINDOWS_FORBIDDEN_CHARS = set('<>:"|?*')
 WINDOWS_RESERVED_NAMES = frozenset(
@@ -247,6 +248,11 @@ class Workspace:
             _check_segment(seg)
             if idx == len(segments) - 1 and _is_secret_filename(seg):
                 raise PolicyError("PATH_DENIED", f"Secret-like filename forbidden: {seg!r}")
+            if write and idx == len(segments) - 1 and seg.lower() in PROTECTED_LOCKFILES:
+                raise PolicyError(
+                    "PATH_DENIED",
+                    f"Lockfile {seg!r} is host-managed and cannot be written directly.",
+                )
 
         self._assert_safe_dir_entry(self._project)
         cur = self._project
