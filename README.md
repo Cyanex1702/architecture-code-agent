@@ -2,7 +2,7 @@
 
 A Windows desktop coding agent that turns architectural Markdown and PlantUML documents into a runnable, tested software repository via the official DeepSeek `deepseek-v4-pro` API.
 
-> **Status Note:** All offline unit/integration suites (`135 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution (with a generated Space Fractions repository) and a separate Python-free clean-VM double-click test remain pending manual verification with an author API key (see [docs/acceptance.md](docs/acceptance.md)).
+> **Status Note:** All offline unit/integration suites (`155 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution (with a generated Space Fractions repository) and a separate Python-free clean-VM double-click test remain pending manual verification with a funded DeepSeek API key (see [docs/acceptance.md](docs/acceptance.md)).
 
 ![Architecture Code Agent Windows Desktop GUI](docs/assets/gui-screenshot.png)
 
@@ -23,10 +23,11 @@ A Windows desktop coding agent that turns architectural Markdown and PlantUML do
 
 ## 2. Model, API Key, Cost & Privacy Notice
 
-- **Official Endpoint & Model:** `https://api.deepseek.com` with `deepseek-v4-pro` (non-thinking mode `extra_body={"thinking": {"type": "disabled"}}` in v1; no local weights).
-- **Remote Processing Disclosure:** Selected input `.md` files and bounded workspace snippets are transmitted over TLS to DeepSeek. Unrelated host files are never read or sent.
-- **API Key Precedence:** Explicit GUI input > `DEEPSEEK_API_KEY` environment variable > Windows DPAPI current-user store (`%APPDATA%/ArchitectureCodeAgent/key.dpapi`). Keys are never accepted as CLI arguments and there is **no plaintext persistence fallback**.
-- **Cost Estimates:** Preflight budget checks use `Decimal` and conservative peak uncached rates observed 2026-12-04 (`$1.32`/1M input, `$0.044`/1M cached input, `$3.96`/1M output). Cost caps are best-effort estimates, not billing invoices.
+- **Official Endpoint & Model (Default):** `https://api.deepseek.com` with `deepseek-v4-pro` (non-thinking mode `extra_body={"thinking": {"type": "disabled"}}` in v1; no local weights). A fresh install always starts on `DeepSeek (official, required for submission)`.
+- **Optional Testing Providers (`official_submission_run: false`):** Local **Ollama** (`http://localhost:11434/v1`), **OpenRouter** (`https://openrouter.ai/api/v1`), or a **Custom** OpenAI-compatible server can be selected for testing without a funded DeepSeek key (see §5 below).
+- **Remote Processing Disclosure:** Selected input `.md` files and bounded workspace snippets are transmitted to the configured API endpoint. Unrelated host files are never read or sent.
+- **API Key Precedence:** Explicit GUI input > provider environment variable (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, or `AGENT_API_KEY`) > per-provider Windows DPAPI current-user store (`%APPDATA%/ArchitectureCodeAgent/key*.dpapi`). Local Ollama does not require an API key. Keys are never accepted as CLI arguments and there is **no plaintext persistence fallback**.
+- **Cost Estimates:** DeepSeek runs use `Decimal` preflight checks and conservative peak uncached rates observed 2026-12-04 (`$1.32`/1M input, `$0.044`/1M cached input, `$3.96`/1M output). Ollama runs report `cost: $0 (local)`; other non-DeepSeek providers report `cost: unknown (non-DeepSeek provider)` while still tracking exact token counts.
 
 ---
 
@@ -90,7 +91,50 @@ CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3
 
 ---
 
-## 5. Architecture & State Flow
+## 5. Testing without a DeepSeek key
+
+> **Important Assignment Requirement:** The assignment requires **`deepseek-v4-pro`** via the official DeepSeek API (`https://api.deepseek.com`). That remains the out-of-the-box default, and the graded/acceptance run **must** use it (`official_submission_run: true`). Non-DeepSeek providers are strictly for testing (`official_submission_run: false`) and label terminal status as `testing mode: <provider> / <model>`.
+
+### Option A: Local Ollama ($0 local, no API key needed)
+
+1. Install and start [Ollama](https://ollama.com) on your machine (default server: `http://localhost:11434/v1`).
+2. Pull a local model that supports tool/function calling (for example Qwen 2.5 Coder or Llama 3.1):
+   ```powershell
+   ollama pull qwen2.5-coder:7b
+   ```
+3. **In the Desktop GUI:**
+   - Set **Provider** to `Ollama (local, testing only)`.
+   - Enter `qwen2.5-coder:7b` in **Model** (leave **API key** empty).
+   - Pick `Architecture_Documentation.md`, `Architecture_View.md`, and an **Output parent** folder, then click **Run**.
+4. **Or via Headless CLI:**
+   ```powershell
+   .\.venv\Scripts\python.exe -m agent_app run `
+     --provider ollama --model qwen2.5-coder:7b `
+     --doc examples/tiny/Architecture_Documentation.md `
+     --views examples/tiny/Architecture_View.md `
+     --out ./runs --accept-remote-processing
+   ```
+
+### Option B: OpenRouter (free account + free tool-calling model)
+
+1. Create a free account at [https://openrouter.ai](https://openrouter.ai) and create an API key.
+2. Choose a free OpenRouter model ID with tool-calling support (for example `qwen/qwen3-coder:free` or `meta-llama/llama-3.3-70b-instruct:free`).
+3. **In the Desktop GUI:**
+   - Set **Provider** to `OpenRouter (testing only)`.
+   - Enter the free model ID (e.g. `qwen/qwen3-coder:free`) in **Model** and paste your OpenRouter key into **API key**, then click **Run**.
+4. **Or via Headless CLI:**
+   ```powershell
+   $env:OPENROUTER_API_KEY = "sk-or-v1-..."
+   .\.venv\Scripts\python.exe -m agent_app run `
+     --provider openrouter --model qwen/qwen3-coder:free `
+     --doc examples/tiny/Architecture_Documentation.md `
+     --views examples/tiny/Architecture_View.md `
+     --out ./runs --accept-remote-processing
+   ```
+
+---
+
+## 6. Architecture & State Flow
 
 ```mermaid
 flowchart TD
@@ -113,7 +157,7 @@ See [docs/architecture.md](docs/architecture.md) for full module contracts and [
 
 ---
 
-## 6. Security Policy, Budgets & Error Codes
+## 7. Security Policy, Budgets & Error Codes
 
 See [docs/security.md](docs/security.md) for the complete threat model. Key boundaries:
 
@@ -124,12 +168,12 @@ See [docs/security.md](docs/security.md) for the complete threat model. Key boun
 
 ---
 
-## 7. Verification, Packaging & Delivery Status
+## 8. Verification, Packaging & Delivery Status
 
 - **Offline Test Suite & Coverage (verified on Windows 11 x64, Python 3.11.5):**
   - `.\.venv\Scripts\python.exe -m ruff check .` -> `All checks passed!` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `50 files already formatted` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`135 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`preprocess.py` 93%, `plantuml.py` 91%, `budget.py` 90%, `verify.py` 90%, `context.py` 90%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%, `report.py` 98%).
+  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `51 files already formatted` (exit `0`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`155 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`models.py` 98%, `report.py` 98%, `preprocess.py` 93%, `plantuml.py` 91%, `budget.py` 90%, `verify.py` 90%, `context.py` 90%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%).
 - **Windows Build & Smoke Test:**
   - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,838,219` bytes, SHA256 `DE389191F0EF03472E94F498F48CD39EFA60E06FDD30CC774DD6AACBF57679E6`, verified zero bundled `_pytest` modules).
   - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.1.0", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
