@@ -162,27 +162,46 @@ def _parse_retry_after(exc: APIStatusError) -> float | None:
     return None
 
 
-def _map_status_error(exc: APIStatusError) -> ProviderError:
+def _map_status_error(
+    exc: APIStatusError,
+    *,
+    provider: str = "deepseek",
+    model: str = "",
+) -> ProviderError:
     status = getattr(exc, "status_code", 0)
-    msg = str(exc)
+    body = getattr(exc, "body", None)
+    msg = f"{exc} {body}" if body is not None else str(exc)
     low = msg.lower()
+    prov_label = "DeepSeek" if provider == "deepseek" else provider
     if status in (401, 403):
-        return ProviderError("AUTH_FAILED", "DeepSeek API authentication failed (401/403).")
+        return ProviderError("AUTH_FAILED", f"{prov_label} API authentication failed ({status}).")
     if status == 402:
-        return ProviderError("BALANCE_LOW", "DeepSeek account balance is insufficient (402).")
+        return ProviderError("BALANCE_LOW", f"{prov_label} account balance is insufficient (402).")
     if status == 404:
-        return ProviderError("MODEL_UNAVAILABLE", "Requested DeepSeek model or endpoint not found.")
+        model_label = model or "unknown"
+        return ProviderError(
+            "MODEL_UNAVAILABLE",
+            f"Model '{model_label}' was not found on provider '{provider}' (404).",
+        )
     if status == 400 and any(
         kw in low for kw in ("context_length", "maximum context", "too many tokens")
     ):
         return ProviderError("CONTEXT_LIMIT", "Provider rejected request for context length (400).")
+    if status == 400 and any(kw in low for kw in ("tool", "tools", "function", "functions")):
+        return ProviderError(
+            "MODEL_UNAVAILABLE",
+            "This model does not support tool calling. "
+            "Pick a model that does (for example a Qwen 2.5 Coder or Llama 3.1 model).",
+        )
     if status in (400, 422):
         return ProviderError("PROVIDER_PROTOCOL", f"Provider rejected request ({status}).")
     if status == 429:
-        return ProviderError("RATE_LIMIT", "DeepSeek rate limit exceeded (429).", retryable=True)
+        return ProviderError(
+            "RATE_LIMIT", f"{prov_label} rate limit exceeded (429).", retryable=True
+        )
     return ProviderError(
         "PROVIDER_UNAVAILABLE",
-        f"DeepSeek transient server error ({status}).",
+        f"{prov_label} transient server error ({status}).",
         retryable=status in _TRANSIENT_STATUS_CODES,
     )
 
@@ -301,9 +320,16 @@ class DeepSeekClient:
                 continue
             except APIConnectionError as exc:
                 self._budget.settle(reservation, None, charge_estimate=False)
+                if self._settings.provider == "ollama":
+                    raise ProviderError(
+                        "PROVIDER_UNAVAILABLE",
+                        f"Could not reach Ollama at {self._settings.base_url}. "
+                        "Start Ollama and pull the model first.",
+                        retryable=False,
+                    ) from exc
                 last_err = ProviderError(
                     "PROVIDER_UNAVAILABLE",
-                    "DeepSeek network connection failed.",
+                    f"{self._settings.provider} network connection failed.",
                     retryable=True,
                 )
                 if attempt >= MAX_RETRY_ATTEMPTS:
@@ -312,7 +338,9 @@ class DeepSeekClient:
                 continue
             except APIStatusError as exc:
                 self._budget.settle(reservation, None, charge_estimate=False)
-                mapped = _map_status_error(exc)
+                mapped = _map_status_error(
+                    exc, provider=self._settings.provider, model=self._settings.model
+                )
                 if not mapped.retryable or attempt >= MAX_RETRY_ATTEMPTS:
                     raise mapped from exc
                 last_err = mapped
@@ -391,10 +419,16 @@ def probe(
         except Cancelled:
             raise
         except APIStatusError as exc:
-            raise _map_status_error(exc) from exc
+            raise _map_status_error(exc, provider=provider, model=model) from exc
         except APITimeoutError as exc:
             raise ProviderError("NETWORK_TIMEOUT", "Probe timed out.") from exc
         except APIConnectionError as exc:
+            if provider == "ollama":
+                raise ProviderError(
+                    "PROVIDER_UNAVAILABLE",
+                    f"Could not reach Ollama at {base_url}. Start Ollama and pull the model first.",
+                    retryable=False,
+                ) from exc
             raise ProviderError("PROVIDER_UNAVAILABLE", "Probe connection failed.") from exc
 
         turn = _parse_response(response)
