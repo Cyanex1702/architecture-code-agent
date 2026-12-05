@@ -70,7 +70,7 @@ Architecture Code Agent is an independent, original Python implementation. No so
 - **Native tool calls:** `deepseek-v4-pro` supports native function/tool calling (`tools`, `tool_choice="auto"`) in both thinking and non-thinking modes. All tool arguments returned by the model are still validated locally with JSON Schema Draft 2020-12.
 - **Thinking mode control:** Thinking mode is enabled by default on DeepSeek V4. In v1, non-thinking mode is explicitly requested via:
   ```python
-  extra_body={"thinking": {"type": "disabled"}}
+  extra_body = {"thinking": {"type": "disabled"}}
   ```
   This avoids multi-turn `reasoning_content` replay requirements (where omitting `reasoning_content` in thinking mode can trigger HTTP 400) and ensures reasoning traces are never logged or persisted. Note that in non-thinking mode `top_p` behaves normally (unlike thinking mode where it is fixed).
 - **Observed pricing (2026-12-04, estimates only — not invoices):**

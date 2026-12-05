@@ -2,15 +2,17 @@
 
 A Windows desktop coding agent that turns architectural Markdown and PlantUML documents into a runnable, tested software repository via the official DeepSeek `deepseek-v4-pro` API.
 
-> **Status Note:** All offline unit/integration suites (109 passed, 1 skipped), `ruff` lint checks, CLI preprocessing checks, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution and a separate Python-free clean-VM double-click test remain pending manual verification with an author API key (see [docs/acceptance.md](docs/acceptance.md)).
+> **Status Note:** All offline unit/integration suites (`132 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution and a separate Python-free clean-VM double-click test remain pending manual verification with an author API key (see [docs/acceptance.md](docs/acceptance.md)).
+
+![Architecture Code Agent Windows Desktop GUI](docs/assets/gui-screenshot.png)
 
 ---
 
 ## 1. Quick Start (Windows Executable)
 
 1. Download or build `dist\ArchitectureCodeAgent.exe` (Windows 10/11 x64; no Python installation required to launch the desktop GUI and generate code).
-   - **Latest verified build:** `21,843,558` bytes
-   - **SHA256:** `4D9E2F532E5DE148FB3612EE08468A00D9D22EBC33E5990BADB0C9A6D96219A2`
+   - **Latest verified build:** `21,832,612` bytes
+   - **SHA256:** `F1A10DA1D563AA2778DEFDA4CBC75ED88AFE3A404465D9C18CFE79209EBF8D77`
    - **SmartScreen notice:** The executable is unsigned; Windows SmartScreen may warn on first launch. Always verify the SHA256 checksum before running.
 2. Double-click `ArchitectureCodeAgent.exe` to open the desktop window.
 3. Enter your DeepSeek API key (`deepseek-v4-pro` required; optionally enable **Remember securely on this Windows account** to store it using Windows DPAPI).
@@ -116,7 +118,7 @@ See [docs/architecture.md](docs/architecture.md) for full module contracts and [
 See [docs/security.md](docs/security.md) for the complete threat model. Key boundaries:
 
 - **Not an OS Sandbox:** Allow-listed verification recipes and `cwd=project` are **not** an OS sandbox. Executed installs/tests run with full current-user permissions. Use a disposable VM for untrusted inputs.
-- **Filesystem Containment:** Enforces relative POSIX paths, rejects `..`, UNC, drive prefixes, NTFS ADS colons, Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, superscripts), case-fold collisions, symlinks/junctions/reparse points, hardlinks (`nlink > 1`), protected dirs (`.agent`, `.git`, `.venv`, `node_modules`, `__pycache__`), and secret files (`.env`, `*.key`, `*.pem`, `key.dpapi`).
+- **Filesystem Containment:** Enforces relative POSIX paths, rejects `..`, UNC, drive prefixes, NTFS ADS colons, Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, superscripts), case-fold collisions, symlinks/junctions/reparse points, hardlinks (`nlink > 1`), protected/cache dirs (`.agent`, `.git`, `.venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `*.egg-info`), and secret/resolver config files (`.env`, `.npmrc`, `.yarnrc*`, `.pypirc`, `pip.conf`, `pip.ini`, `*.key`, `*.pem`, `key.dpapi`).
 - **Default Budgets:** `60` HTTP attempts, `180` tool calls, `1200s` wall time, `1,000,000` cumulative tokens, `$3.00` USD cap, `48,000` context target (compacts complete batches at 75%), `8,192` output tokens/turn, max `3` repair cycles, max `2` compactions without progress.
 - **Stable Error Codes:** `INPUT_INVALID`, `INPUT_TOO_LARGE`, `UML_MISSING`, `OUTPUT_UNWRITABLE`, `PATH_DENIED`, `SECRET_DETECTED`, `FILE_TOO_LARGE`, `STALE_HASH`, `AMBIGUOUS_EDIT`, `FILE_EXISTS`, `INVALID_ARGS`, `UNKNOWN_TOOL`, `PHASE_DENIED`, `INVALID_BATCH`, `PLAN_INVALID`, `PLAN_STALE`, `GATE_FAILED`, `AUTH_FAILED`, `BALANCE_LOW`, `MODEL_UNAVAILABLE`, `RATE_LIMIT`, `NETWORK_TIMEOUT`, `PROVIDER_UNAVAILABLE`, `PROVIDER_PROTOCOL`, `CONTEXT_LIMIT`, `BUDGET_EXCEEDED`, `NO_PROGRESS`, `EXEC_DENIED`, `RUNTIME_MISSING`, `EXEC_TIMEOUT`, `TEST_FAILED`, `CANCELLED`.
 
@@ -126,9 +128,10 @@ See [docs/security.md](docs/security.md) for the complete threat model. Key boun
 
 - **Offline Test Suite & Coverage (verified on Windows 11 x64, Python 3.11.5):**
   - `.\.venv\Scripts\python.exe -m ruff check .` -> `All checks passed!` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`109 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **85% overall branch+statement coverage** (`preprocess.py` 92%, `plantuml.py` 90%, `verify.py` 90%, `context.py` 90%, `registry.py` 89%, `budget.py` 87%, `plan.py` 87%, `engine.py` 86%, `workspace.py` 86%, `file_tools.py` 86%, `report.py` 98%).
+  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `51 files already formatted` (exit `0`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`132 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **85% overall branch+statement coverage** (`preprocess.py` 93%, `plantuml.py` 90%, `verify.py` 90%, `context.py` 90%, `budget.py` 89%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%, `report.py` 98%).
 - **Windows Build & Smoke Test:**
-  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,843,558` bytes, SHA256 `4D9E2F532E5DE148FB3612EE08468A00D9D22EBC33E5990BADB0C9A6D96219A2`).
+  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,832,612` bytes, SHA256 `F1A10DA1D563AA2778DEFDA4CBC75ED88AFE3A404465D9C18CFE79209EBF8D77`, verified zero bundled `_pytest` modules).
   - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.1.0", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
 - **CI Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) and [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) pinned to exact commit SHAs.
 - **Fallback Status:** Not used; the primary Windows onefile desktop `.exe` built and passed self-test.
