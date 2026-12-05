@@ -97,22 +97,27 @@ CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3
 
 ### Option A: Local Ollama ($0 local, no API key needed)
 
-1. Install and start [Ollama](https://ollama.com) on your machine (default server: `http://localhost:11434/v1`).
+1. Install and start [Ollama](https://ollama.com) with an expanded context length (Ollama's default `4096`-token context truncates the agent's multi-turn planning prompt):
+   ```powershell
+   $env:OLLAMA_CONTEXT_LENGTH = "16384"   # or 32768
+   ollama serve
+   ```
 2. Pull a local model that supports tool/function calling (for example Qwen 2.5 Coder or Llama 3.1):
    ```powershell
-   ollama pull qwen2.5-coder:7b
+   ollama pull qwen2.5-coder:14b
    ```
+   > **Hardware & Speed Note:** Per-request read timeout is **`600s`** for `ollama` and `custom` providers (`60s` for DeepSeek/OpenRouter). On **CPU-only** machines, even 3B/7B models take several minutes per turn and frequently fail to emit valid structured `submit_plan` tool calls (writing JSON as plain text instead). For realistic end-to-end generation without a DeepSeek key, use a GPU-accelerated `14B+` tool-calling model in Ollama or use **OpenRouter** (Option B).
 3. **In the Desktop GUI:**
    - Set **Provider** to `Ollama (local, testing only)`.
-   - Enter `qwen2.5-coder:7b` in **Model** (leave **API key** empty).
+   - Enter your model tag (e.g. `qwen2.5-coder:14b`) in **Model** (leave **API key** empty).
    - Pick `Architecture_Documentation.md`, `Architecture_View.md`, and an **Output parent** folder, then click **Run**.
 4. **Or via Headless CLI:**
    ```powershell
    .\.venv\Scripts\python.exe -m agent_app run `
-     --provider ollama --model qwen2.5-coder:7b `
+     --provider ollama --model qwen2.5-coder:14b `
      --doc examples/tiny/Architecture_Documentation.md `
      --views examples/tiny/Architecture_View.md `
-     --out ./runs --accept-remote-processing
+     --out ./runs --accept-remote-processing --max-seconds 3600
    ```
 
 ### Option B: OpenRouter (free account + free tool-calling model)
