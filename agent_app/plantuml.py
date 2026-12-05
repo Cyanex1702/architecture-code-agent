@@ -337,6 +337,21 @@ def _parse_diagram_internal(
             dst_tok = _strip_quotes_parens(raw_dst)
             lbl_clean = lbl.strip() if lbl else None
 
+            if (
+                raw_src.startswith("[")
+                and raw_src.endswith("]")
+                and raw_src != "[*]"
+                and src_tok not in known_endpoints
+            ):
+                add_entity("component", src_tok, None, None, idx)
+            if (
+                raw_dst.startswith("[")
+                and raw_dst.endswith("]")
+                and raw_dst != "[*]"
+                and dst_tok not in known_endpoints
+            ):
+                add_entity("component", dst_tok, None, None, idx)
+
             if src_tok != "[*]" and src_tok not in known_endpoints:
                 warnings.append(
                     {

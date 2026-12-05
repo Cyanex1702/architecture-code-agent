@@ -198,3 +198,13 @@ A <|--- B : inherits
     assert ("A", "B", "alert") in edges
     assert ("A", "B", "lost") in edges
     assert ("A", "B", "inherits") in edges
+
+    # V4-9: [WebApp] --> [Database] creates component entities & Component kind
+    standalone_raw = "@startuml Comp\n[WebApp] --> [Database] : SQL\n@enduml\n"
+    comp_diags, comp_warns = extract_diagrams(standalone_raw, "views")
+    assert len(comp_diags) == 1
+    comp_diag = comp_diags[0]
+    assert comp_diag["inferred_kind"] == "Component"
+    comp_entities = {(e["kind"], e["name"]) for e in comp_diag["entities"]}
+    assert comp_entities == {("component", "WebApp"), ("component", "Database")}
+    assert not any(w["code"] == "UNRESOLVED_EDGE_ENDPOINT" for w in comp_warns)
