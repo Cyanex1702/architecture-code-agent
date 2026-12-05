@@ -20,6 +20,7 @@ from .config import (
     REQUIRED_MODEL,
     config_dir,
     delete_key,
+    is_official_submission_run,
     load_key,
     load_settings,
     pop_config_warnings,
@@ -33,6 +34,9 @@ from .errors import InputError, PolicyError
 from .events import Redactor
 from .llm import DeepSeekClient, probe
 from .models import (
+    DEEPSEEK_BASE_URL,
+    OLLAMA_DUMMY_KEY,
+    PROVIDER_PRESETS,
     ApprovalRequest,
     Phase,
     RunEvent,
@@ -44,6 +48,17 @@ from .models import (
 
 MAX_LOG_LINES = 3000
 POLL_INTERVAL_MS = 100
+
+PROVIDER_LABELS: dict[str, str] = {
+    "deepseek": "DeepSeek (official, required for submission)",
+    "ollama": "Ollama (local, testing only)",
+    "openrouter": "OpenRouter (testing only)",
+    "custom": "Custom OpenAI-compatible server (testing only)",
+}
+LABEL_TO_PROVIDER: dict[str, str] = {label: pid for pid, label in PROVIDER_LABELS.items()}
+TESTING_MODE_WARNING = (
+    "Testing mode: not using deepseek-v4-pro. Results do not count as the official run."
+)
 
 
 @dataclass(slots=True)
@@ -67,8 +82,8 @@ class _SettingsDialog(tk.Toplevel):
         frame = ttk.Frame(self, padding=12)
         frame.grid(row=0, column=0, sticky="nsew")
 
+        self._current = current
         self._vars: dict[str, tk.StringVar] = {
-            "model": tk.StringVar(value=current.model),
             "max_calls": tk.StringVar(value=str(current.max_calls)),
             "max_tools": tk.StringVar(value=str(current.max_tools)),
             "max_seconds": tk.StringVar(value=str(current.max_seconds)),
@@ -79,12 +94,11 @@ class _SettingsDialog(tk.Toplevel):
         }
 
         labels = [
-            ("model", "Model ID (required: deepseek-v4-pro)"),
             ("max_calls", "Max HTTP attempts"),
             ("max_tools", "Max tool calls"),
             ("max_seconds", "Max wall time (seconds)"),
             ("max_tokens", "Max cumulative tokens"),
-            ("max_cost_usd", "Max estimated cost (USD)"),
+            ("max_cost_usd", "Max estimated cost (USD, DeepSeek only)"),
             ("context_tokens", "Context window target (tokens)"),
             ("output_tokens", "Max output tokens per turn"),
         ]
@@ -94,15 +108,8 @@ class _SettingsDialog(tk.Toplevel):
                 row=row_idx, column=1, sticky="ew", pady=3
             )
 
-        self._warn_lbl = ttk.Label(
-            frame,
-            text="Note: changing model away from deepseek-v4-pro makes runs noncompliant.",
-            foreground="#8a4b00",
-        )
-        self._warn_lbl.grid(row=len(labels), column=0, columnspan=2, sticky="w", pady=(6, 8))
-
         btns = ttk.Frame(frame)
-        btns.grid(row=len(labels) + 1, column=0, columnspan=2, sticky="e")
+        btns.grid(row=len(labels), column=0, columnspan=2, sticky="e", pady=(8, 0))
         ttk.Button(btns, text="Reset Defaults", command=self._reset).pack(side="left", padx=4)
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="left", padx=4)
         ttk.Button(btns, text="Save", command=self._save).pack(side="left", padx=4)
@@ -111,7 +118,7 @@ class _SettingsDialog(tk.Toplevel):
 
     def _reset(self) -> None:
         d = Settings()
-        self._vars["model"].set(d.model)
+        self._current = d
         self._vars["max_calls"].set(str(d.max_calls))
         self._vars["max_tools"].set(str(d.max_tools))
         self._vars["max_seconds"].set(str(d.max_seconds))
@@ -123,8 +130,13 @@ class _SettingsDialog(tk.Toplevel):
     def _save(self) -> None:
         try:
             cost = Decimal(self._vars["max_cost_usd"].get().strip())
+            prov = self._current.provider
+            burl = self._current.base_url or PROVIDER_PRESETS.get(prov, DEEPSEEK_BASE_URL)
+            mdl = self._current.model or REQUIRED_MODEL
             candidate = Settings(
-                model=self._vars["model"].get().strip(),
+                provider=prov,
+                base_url=burl,
+                model=mdl,
                 max_calls=int(self._vars["max_calls"].get().strip()),
                 max_tools=int(self._vars["max_tools"].get().strip()),
                 max_seconds=int(self._vars["max_seconds"].get().strip()),
@@ -138,12 +150,6 @@ class _SettingsDialog(tk.Toplevel):
             messagebox.showerror("Invalid Settings", str(exc), parent=self)
             return
 
-        if candidate.model != REQUIRED_MODEL:
-            messagebox.showwarning(
-                "Model Warning",
-                f"Model {candidate.model!r} differs from required {REQUIRED_MODEL!r}.",
-                parent=self,
-            )
         self.result = candidate
         self.destroy()
 
@@ -179,15 +185,16 @@ class AgentWindow:
         self._cancelled_unknown_calls = 0
 
         self._root.title("Architecture Code Agent")
-        self._root.minsize(960, 640)
+        self._root.minsize(960, 680)
         try:
-            self._root.geometry("1100x740")
+            self._root.geometry("1120x800")
         except Exception:
             pass
         self._configure_fonts()
         self._build_ui()
+        self._sync_ui_from_settings()
         self._update_status("Idle")
-        self._load_saved_key()
+        self._load_saved_key(self._current_provider())
         for warn in pop_config_warnings():
             self._append_log(warn)
         self._root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -207,11 +214,11 @@ class AgentWindow:
         main = ttk.Frame(self._root, padding=10)
         main.grid(row=0, column=0, sticky="nsew")
         main.columnconfigure(1, weight=1)
-        main.rowconfigure(8, weight=1)
+        main.rowconfigure(12, weight=1)
 
         # Header
         hdr = ttk.Frame(main)
-        hdr.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 8))
+        hdr.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 6))
         hdr.columnconfigure(0, weight=1)
         ttk.Label(hdr, text="Architecture Code Agent", font=("TkDefaultFont", 14, "bold")).grid(
             row=0, column=0, sticky="w"
@@ -219,14 +226,48 @@ class AgentWindow:
         self._settings_btn = ttk.Button(hdr, text="Settings", command=self._open_settings)
         self._settings_btn.grid(row=0, column=1, sticky="e")
 
+        # Provider dropdown (above API key)
+        ttk.Label(main, text="Provider").grid(row=1, column=0, sticky="w", pady=3)
+        self._provider_label_var = tk.StringVar(value=PROVIDER_LABELS["deepseek"])
+        self._provider_combo = ttk.Combobox(
+            main,
+            textvariable=self._provider_label_var,
+            values=list(PROVIDER_LABELS.values()),
+            state="readonly",
+        )
+        self._provider_combo.grid(row=1, column=1, columnspan=3, sticky="ew", padx=6, pady=3)
+        self._provider_combo.bind("<<ComboboxSelected>>", self._on_provider_changed)
+
+        # Plain-text testing-mode warning (shown whenever non-DeepSeek / non-official)
+        self._testing_warn_var = tk.StringVar(value="")
+        self._testing_warn_lbl = ttk.Label(
+            main,
+            textvariable=self._testing_warn_var,
+            foreground="#7a3e00",
+        )
+        self._testing_warn_lbl.grid(row=2, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 2))
+        self._testing_warn_lbl.grid_remove()
+
+        # Base URL & Model fields
+        ttk.Label(main, text="Base URL").grid(row=3, column=0, sticky="w", pady=3)
+        self._base_url_var = tk.StringVar(value=DEEPSEEK_BASE_URL)
+        self._base_url_entry = ttk.Entry(main, textvariable=self._base_url_var, state="readonly")
+        self._base_url_entry.grid(row=3, column=1, columnspan=3, sticky="ew", padx=6, pady=3)
+
+        ttk.Label(main, text="Model").grid(row=4, column=0, sticky="w", pady=3)
+        self._model_var = tk.StringVar(value=REQUIRED_MODEL)
+        self._model_entry = ttk.Entry(main, textvariable=self._model_var)
+        self._model_entry.grid(row=4, column=1, columnspan=3, sticky="ew", padx=6, pady=3)
+        self._model_var.trace_add("write", lambda *_a: self._refresh_testing_warning())
+
         # API Key row
-        ttk.Label(main, text="DeepSeek API key").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(main, text="API key").grid(row=5, column=0, sticky="w", pady=3)
         self._key_var = tk.StringVar()
         self._key_entry = ttk.Entry(main, textvariable=self._key_var, show="*")
-        self._key_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=3)
+        self._key_entry.grid(row=5, column=1, sticky="ew", padx=6, pady=3)
 
         key_btns = ttk.Frame(main)
-        key_btns.grid(row=1, column=2, columnspan=2, sticky="e")
+        key_btns.grid(row=5, column=2, columnspan=2, sticky="e")
         self._show_key = False
         self._show_btn = ttk.Button(key_btns, text="Show", width=7, command=self._toggle_show_key)
         self._show_btn.pack(side="left", padx=2)
@@ -236,7 +277,7 @@ class AgentWindow:
         # Remember row
         self._remember_var = tk.BooleanVar(value=False)
         rem_frame = ttk.Frame(main)
-        rem_frame.grid(row=2, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 6))
+        rem_frame.grid(row=6, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 6))
         self._remember_chk = ttk.Checkbutton(
             rem_frame,
             text="Remember securely on this Windows account",
@@ -251,27 +292,27 @@ class AgentWindow:
         self._views_var = tk.StringVar()
         self._out_var = tk.StringVar()
 
-        ttk.Label(main, text="Architecture doc").grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Label(main, text="Architecture doc").grid(row=7, column=0, sticky="w", pady=3)
         self._doc_entry = ttk.Entry(main, textvariable=self._doc_var)
-        self._doc_entry.grid(row=3, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
+        self._doc_entry.grid(row=7, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
         self._doc_btn = ttk.Button(main, text="Browse...", command=self._browse_doc)
-        self._doc_btn.grid(row=3, column=3, sticky="e", pady=3)
+        self._doc_btn.grid(row=7, column=3, sticky="e", pady=3)
 
-        ttk.Label(main, text="Architecture views").grid(row=4, column=0, sticky="w", pady=3)
+        ttk.Label(main, text="Architecture views").grid(row=8, column=0, sticky="w", pady=3)
         self._views_entry = ttk.Entry(main, textvariable=self._views_var)
-        self._views_entry.grid(row=4, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
+        self._views_entry.grid(row=8, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
         self._views_btn = ttk.Button(main, text="Browse...", command=self._browse_views)
-        self._views_btn.grid(row=4, column=3, sticky="e", pady=3)
+        self._views_btn.grid(row=8, column=3, sticky="e", pady=3)
 
-        ttk.Label(main, text="Output parent").grid(row=5, column=0, sticky="w", pady=3)
+        ttk.Label(main, text="Output parent").grid(row=9, column=0, sticky="w", pady=3)
         self._out_entry = ttk.Entry(main, textvariable=self._out_var)
-        self._out_entry.grid(row=5, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
+        self._out_entry.grid(row=9, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
         self._out_btn = ttk.Button(main, text="Browse...", command=self._browse_out)
-        self._out_btn.grid(row=5, column=3, sticky="e", pady=3)
+        self._out_btn.grid(row=9, column=3, sticky="e", pady=3)
 
         # Execution opt-in + notice
         opt_frame = ttk.Frame(main)
-        opt_frame.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(4, 2))
+        opt_frame.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(4, 2))
         self._allow_exec_var = tk.BooleanVar(value=False)
         self._allow_exec_chk = ttk.Checkbutton(
             opt_frame,
@@ -283,14 +324,14 @@ class AgentWindow:
             opt_frame,
             text=(
                 "Notice: selected documents & workspace code snippets "
-                "are sent to DeepSeek over TLS."
+                "are sent to the configured API endpoint."
             ),
             foreground="#444444",
         ).pack(anchor="w", pady=(2, 0))
 
         # Action bar + phase strip
         ctrl = ttk.Frame(main)
-        ctrl.grid(row=7, column=0, columnspan=4, sticky="ew", pady=6)
+        ctrl.grid(row=11, column=0, columnspan=4, sticky="ew", pady=6)
         self._run_btn = ttk.Button(ctrl, text="Run", command=self.start)
         self._run_btn.pack(side="left", padx=(0, 4))
         self._stop_btn = ttk.Button(ctrl, text="Stop", command=self.stop, state="disabled")
@@ -311,12 +352,12 @@ class AgentWindow:
 
         # Log area
         log_frame = ttk.Frame(main)
-        log_frame.grid(row=8, column=0, columnspan=4, sticky="nsew", pady=(4, 4))
+        log_frame.grid(row=12, column=0, columnspan=4, sticky="nsew", pady=(4, 4))
         log_frame.columnconfigure(0, weight=1)
         log_frame.rowconfigure(0, weight=1)
 
         log_font = ("Consolas", 11) if sys.platform == "win32" else ("TkFixedFont", 11)
-        self._log_text = tk.Text(log_frame, state="disabled", wrap="word", height=16, font=log_font)
+        self._log_text = tk.Text(log_frame, state="disabled", wrap="word", height=14, font=log_font)
         self._log_text.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(log_frame, orient="vertical", command=self._log_text.yview)
         sb.grid(row=0, column=1, sticky="ns")
@@ -332,15 +373,73 @@ class AgentWindow:
             value="Status: Idle  Calls: 0/60  Tokens: 0  Estimated cost: $0.00"
         )
         ttk.Label(main, textvariable=self._status_var, relief="sunken", anchor="w", padding=4).grid(
-            row=9, column=0, columnspan=4, sticky="ew"
+            row=13, column=0, columnspan=4, sticky="ew"
         )
 
-    def _load_saved_key(self) -> None:
-        stored = load_key()
+    def _current_provider(self) -> str:
+        return LABEL_TO_PROVIDER.get(self._provider_label_var.get(), "deepseek")
+
+    def _sync_ui_from_settings(self) -> None:
+        prov = self._settings.provider if self._settings.provider in PROVIDER_LABELS else "deepseek"
+        self._provider_label_var.set(PROVIDER_LABELS[prov])
+        self._base_url_entry.configure(state="normal")
+        burl = self._settings.base_url if prov == "custom" else PROVIDER_PRESETS[prov]
+        self._base_url_var.set(burl)
+        if prov != "custom":
+            self._base_url_entry.configure(state="readonly")
+        self._model_var.set(self._settings.model)
+        self._refresh_testing_warning()
+
+    def _refresh_testing_warning(self) -> None:
+        prov = self._current_provider()
+        mdl = self._model_var.get().strip()
+        burl = self._base_url_var.get().strip()
+        official = (
+            prov == "deepseek" and mdl == REQUIRED_MODEL and burl.rstrip("/") == DEEPSEEK_BASE_URL
+        )
+        if not official:
+            self._testing_warn_var.set(TESTING_MODE_WARNING)
+            self._testing_warn_lbl.grid()
+        else:
+            self._testing_warn_var.set("")
+            self._testing_warn_lbl.grid_remove()
+
+    def set_provider(self, provider: str) -> None:
+        """Select a provider by ID ('deepseek', 'ollama', 'openrouter', 'custom') and update UI."""
+        if provider not in PROVIDER_LABELS:
+            raise InputError("SETTINGS_INVALID", f"Unknown provider {provider!r}.")
+        self._provider_label_var.set(PROVIDER_LABELS[provider])
+        self._on_provider_changed()
+
+    def _on_provider_changed(self, _event: object = None) -> None:
+        prov = self._current_provider()
+        self._base_url_entry.configure(state="normal")
+        self._base_url_var.set(PROVIDER_PRESETS[prov])
+        if prov != "custom":
+            self._base_url_entry.configure(state="readonly")
+        self._model_var.set(REQUIRED_MODEL if prov == "deepseek" else "")
+        self._load_saved_key(prov)
+        self._refresh_testing_warning()
+        self._update_status("Idle")
+
+    def _collect_validated_settings(self) -> Settings:
+        prov = self._current_provider()
+        burl = self._base_url_var.get().strip() if prov == "custom" else PROVIDER_PRESETS[prov]
+        mdl = self._model_var.get().strip()
+        candidate = replace(self._settings, provider=prov, base_url=burl, model=mdl)
+        validate_settings(candidate)
+        return candidate
+
+    def _load_saved_key(self, provider: str = "deepseek") -> None:
+        stored = load_key() if provider == "deepseek" else load_key(provider=provider)
         if stored:
             self._key_var.set(stored)
             self._remember_var.set(True)
-            self._redactor.add_secret(stored)
+            if not (provider == "ollama" and stored == OLLAMA_DUMMY_KEY):
+                self._redactor.add_secret(stored)
+        else:
+            self._key_var.set("")
+            self._remember_var.set(False)
 
     def _toggle_show_key(self) -> None:
         self._show_key = not self._show_key
@@ -348,10 +447,14 @@ class AgentWindow:
         self._show_btn.configure(text="Hide" if self._show_key else "Show")
 
     def _forget_key(self) -> None:
-        delete_key()
+        prov = self._current_provider()
+        if prov == "deepseek":
+            delete_key()
+        else:
+            delete_key(provider=prov)
         self._key_var.set("")
         self._remember_var.set(False)
-        self._append_log("Saved credential removed from local Windows DPAPI store.")
+        self._append_log(f"Saved credential for '{prov}' removed from local Windows DPAPI store.")
 
     def _browse_doc(self) -> None:
         p = filedialog.askopenfilename(
@@ -379,6 +482,7 @@ class AgentWindow:
         self._root.wait_window(dlg)
         if dlg.result is not None:
             self._settings = dlg.result
+            self._sync_ui_from_settings()
             try:
                 save_settings(self._settings)
             except Exception as exc:
@@ -390,6 +494,7 @@ class AgentWindow:
         for widget in (
             self._run_btn,
             self._settings_btn,
+            self._model_entry,
             self._key_entry,
             self._test_btn,
             self._remember_chk,
@@ -403,6 +508,13 @@ class AgentWindow:
             self._allow_exec_chk,
         ):
             widget.configure(state=state_idle)
+        self._provider_combo.configure(state="disabled" if running else "readonly")
+        if running:
+            self._base_url_entry.configure(state="disabled")
+        else:
+            self._base_url_entry.configure(
+                state="normal" if self._current_provider() == "custom" else "readonly"
+            )
         self._stop_btn.configure(state="normal" if running else "disabled")
         if not running and self._last_run_root and self._last_run_root.is_dir():
             self._open_out_btn.configure(state="normal")
@@ -416,17 +528,38 @@ class AgentWindow:
 
     def _test_connection(self) -> None:
         try:
-            key = resolve_key(self._key_var.get())
+            cfg = self._collect_validated_settings()
+        except InputError as exc:
+            messagebox.showerror("Invalid Configuration", str(exc), parent=self._root)
+            return
+        try:
+            key = (
+                resolve_key(self._key_var.get())
+                if cfg.provider == "deepseek"
+                else resolve_key(self._key_var.get(), provider=cfg.provider)
+            )
         except InputError as exc:
             messagebox.showerror("API Key Required", str(exc), parent=self._root)
             return
-        self._redactor.add_secret(key)
+        if not (cfg.provider == "ollama" and key == OLLAMA_DUMMY_KEY):
+            self._redactor.add_secret(key)
         self._test_btn.configure(state="disabled")
-        self._append_log("Probing DeepSeek API connection (bounded 16-token probe)...")
+        self._append_log(
+            f"Probing {cfg.provider} API connection at {cfg.base_url} (model={cfg.model})..."
+        )
 
         def worker() -> None:
             try:
-                usage = self._probe_fn(key, self._settings.model, threading.Event())
+                if self._probe_fn is probe:
+                    usage = probe(
+                        key,
+                        cfg.model,
+                        threading.Event(),
+                        provider=cfg.provider,
+                        base_url=cfg.base_url,
+                    )
+                else:
+                    usage = self._probe_fn(key, cfg.model, threading.Event())
                 self._control_queue.put(
                     (
                         "probe_ok",
@@ -511,15 +644,37 @@ class AgentWindow:
             return
 
         try:
-            key = resolve_key(self._key_var.get())
+            self._settings = self._collect_validated_settings()
+        except InputError as exc:
+            messagebox.showerror("Invalid Configuration", str(exc), parent=self._root)
+            return
+
+        prov = self._settings.provider
+        try:
+            key = (
+                resolve_key(self._key_var.get())
+                if prov == "deepseek"
+                else resolve_key(self._key_var.get(), provider=prov)
+            )
         except InputError as exc:
             messagebox.showerror("API Key Required", str(exc), parent=self._root)
             return
 
-        self._redactor.add_secret(key)
-        if self._remember_var.get():
+        if not (prov == "ollama" and key == OLLAMA_DUMMY_KEY):
+            self._redactor.add_secret(key)
+
+        try:
+            save_settings(self._settings)
+        except Exception:
+            pass
+
+        entered_raw = self._key_var.get().strip()
+        if self._remember_var.get() and entered_raw:
             try:
-                save_key(key)
+                if prov == "deepseek":
+                    save_key(entered_raw)
+                else:
+                    save_key(entered_raw, provider=prov)
             except PolicyError as exc:
                 messagebox.showwarning(
                     "Credential Persistence Unavailable",
@@ -527,6 +682,7 @@ class AgentWindow:
                     parent=self._root,
                 )
 
+        official = is_official_submission_run(self._settings)
         self._cancel.clear()
         self._calls_used = 0
         self._total_tokens = 0
@@ -535,7 +691,11 @@ class AgentWindow:
         self._last_run_root = None
         self._set_running_ui(True)
         self._update_status("Running")
-        self._append_log(f"Starting run (model={self._settings.model}, output_parent={out_str}).")
+        self._append_log(
+            f"Starting run (provider={prov}, base_url={self._settings.base_url}, "
+            f"model={self._settings.model}, official_submission_run={str(official).lower()}, "
+            f"output_parent={out_str})."
+        )
 
         req = RunRequest(
             doc=Path(doc_str),
@@ -568,8 +728,11 @@ class AgentWindow:
             self._pending_approval.event.set()
             self._pending_approval = None
         self._stop_btn.configure(state="disabled")
-        self._update_status("Stopping, waiting for DeepSeek...")
-        self._append_log("Stopping, waiting for DeepSeek...")
+        prov_name = (
+            "DeepSeek" if self._current_provider() == "deepseek" else self._current_provider()
+        )
+        self._update_status(f"Stopping, waiting for {prov_name}...")
+        self._append_log(f"Stopping, waiting for {prov_name}...")
 
     def poll_events(self) -> None:
         """Drain event and control queues on the main Tk thread."""
