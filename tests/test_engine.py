@@ -890,9 +890,6 @@ def test_engine_real_http_and_real_runner_multi_turn_plan_and_verify_gate(
     import sys
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    import httpx
-    from openai import OpenAI
-
     from agent_app.llm import DeepSeekClient
     from agent_app.workspace import sha256_bytes
 
@@ -1278,24 +1275,19 @@ def test_engine_real_http_and_real_runner_multi_turn_plan_and_verify_gate(
     srv_thread.start()
     try:
         engine = AgentEngine(
-            lambda key, settings, budget, emit: DeepSeekClient(
-                key,
-                settings,
-                budget,
-                emit,
-                client_factory=lambda k: OpenAI(
-                    api_key=k,
-                    base_url=f"http://127.0.0.1:{port}/v1",
-                    max_retries=0,
-                    http_client=httpx.Client(trust_env=False),
-                ),
-            ),
+            DeepSeekClient,
             lambda _ev: None,
             lambda _req: True,
             runner_factory=_LocalPytestRunner,
         )
         res = engine.run(
-            RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=True),
+            RunRequest(
+                doc_p,
+                view_p,
+                tmp_path,
+                Settings(base_url=f"http://127.0.0.1:{port}/v1"),
+                allow_execution=True,
+            ),
             "sk-local-http-test-123456",
             threading.Event(),
         )

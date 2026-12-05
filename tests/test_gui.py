@@ -229,3 +229,69 @@ def test_gui_startup_status_uses_configured_max_calls_and_logs_config_warnings(
             except Exception:
                 pass
         sub.destroy()
+
+
+def test_gui_provider_dropdown_defaults_presets_and_testing_warning(
+    tk_root: tk.Tk,
+    tmp_path: Path,
+    tiny_fixture_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gui, "load_settings", lambda: Settings())
+    monkeypatch.setattr(gui, "load_key", lambda **_kw: None)
+    monkeypatch.setattr(gui, "save_settings", lambda _s: None)
+    errors: list[str] = []
+    monkeypatch.setattr(
+        messagebox, "showerror", lambda title, msg, **_kw: errors.append(f"{title}: {msg}")
+    )
+
+    doc_p, view_p = tiny_fixture_paths
+    sub = tk.Toplevel(tk_root)
+    sub.withdraw()
+    win = gui.AgentWindow(sub)  # type: ignore[arg-type]
+    try:
+        # Fresh start defaults to DeepSeek with no testing-mode warning
+        assert win._provider_label_var.get() == "DeepSeek (official, required for submission)"
+        assert win._base_url_var.get() == "https://api.deepseek.com"
+        assert str(win._base_url_entry["state"]) == "readonly"
+        assert win._model_var.get() == "deepseek-v4-pro"
+        assert win._testing_warn_var.get() == ""
+
+        # Switching to Ollama populates localhost URL, clears model, shows plain-text warning
+        win.set_provider("ollama")
+        assert win._provider_label_var.get() == "Ollama (local, testing only)"
+        assert win._base_url_var.get() == "http://localhost:11434/v1"
+        assert str(win._base_url_entry["state"]) == "readonly"
+        assert win._model_var.get() == ""
+        assert (
+            win._testing_warn_var.get()
+            == "Testing mode: not using deepseek-v4-pro. Results do not count as the official run."
+        )
+        assert "cost: $0 (local)" in win._status_var.get()
+
+        # Starting Ollama with empty model is rejected cleanly
+        win._doc_var.set(str(doc_p))
+        win._views_var.set(str(view_p))
+        win._out_var.set(str(tmp_path))
+        win.start()
+        assert any("Model ID is required" in e for e in errors)
+
+        # Switching to Custom makes Base URL editable and shows non-DeepSeek unknown cost
+        win.set_provider("custom")
+        assert str(win._base_url_entry["state"]) == "normal"
+        assert win._base_url_var.get() == ""
+        assert "cost: unknown (non-DeepSeek provider)" in win._status_var.get()
+        assert "Testing mode: not using deepseek-v4-pro" in win._testing_warn_var.get()
+
+        # Switching back to DeepSeek restores official defaults and clears warning
+        win.set_provider("deepseek")
+        assert win._base_url_var.get() == "https://api.deepseek.com"
+        assert win._model_var.get() == "deepseek-v4-pro"
+        assert win._testing_warn_var.get() == ""
+    finally:
+        if win._poll_job:
+            try:
+                sub.after_cancel(win._poll_job)
+            except Exception:
+                pass
+        sub.destroy()

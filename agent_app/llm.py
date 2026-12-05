@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import threading
+import urllib.parse
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -58,11 +59,21 @@ def tool_message(call: ToolCall, result: ToolResult) -> Json:
 
 
 def _build_openai_client(key: str, base_url: str = DEEPSEEK_BASE_URL) -> OpenAI:
+    timeout = httpx.Timeout(60.0, connect=10.0, write=15.0, pool=10.0)
+    host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return OpenAI(
+            api_key=key,
+            base_url=base_url,
+            max_retries=0,
+            timeout=timeout,
+            http_client=httpx.Client(trust_env=False, timeout=timeout),
+        )
     return OpenAI(
         api_key=key,
         base_url=base_url,
         max_retries=0,
-        timeout=httpx.Timeout(60.0, connect=10.0, write=15.0, pool=10.0),
+        timeout=timeout,
     )
 
 
