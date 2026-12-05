@@ -834,13 +834,37 @@ class CommandRunner:
                         pass
                 try:
                     parent = psutil.Process(pid)
-                    for child in parent.children(recursive=True):
+                    children = parent.children(recursive=True)
+                    for child in children:
                         try:
                             child.kill()
-                        except psutil.NoSuchProcess:
+                        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                            pass
+                    for child in children:
+                        try:
+                            child.wait(timeout=2)
+                        except (
+                            psutil.NoSuchProcess,
+                            psutil.TimeoutExpired,
+                            psutil.AccessDenied,
+                            OSError,
+                        ):
                             pass
                     parent.kill()
-                except psutil.NoSuchProcess:
+                    try:
+                        parent.wait(timeout=2)
+                    except (
+                        psutil.NoSuchProcess,
+                        psutil.TimeoutExpired,
+                        psutil.AccessDenied,
+                        OSError,
+                    ):
+                        pass
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
                     pass
                 if sys.platform != "win32":
                     self._reap_posix_detached(active_token, pre_pids)
@@ -871,5 +895,16 @@ class CommandRunner:
         for victim in targets.values():
             try:
                 victim.kill()
-            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                victim.wait(timeout=2)
+            except (psutil.NoSuchProcess, psutil.TimeoutExpired, psutil.AccessDenied, OSError):
                 pass
+        if hasattr(os, "waitpid") and hasattr(os, "WNOHANG"):
+            while True:
+                try:
+                    reaped_pid, _ = os.waitpid(-1, os.WNOHANG)
+                    if reaped_pid == 0:
+                        break
+                except ChildProcessError:
+                    break
+                except OSError:
+                    break
