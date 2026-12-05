@@ -171,3 +171,30 @@ def test_qa_regressions_sequence_messages_usecase_edges_and_package_classes(
         ("User", "User"),
         ("Admin", "Admin"),
     }
+
+
+def test_component_brackets_hyphenated_names_and_styled_arrows() -> None:
+    """Regression test for V2-2 ([A] --> [B], web-app --> db-main) and V2-10 styled/lost arrows."""
+    raw = """@startuml ComponentAndArrows
+[WebApp] --> [Database] : SQL
+[API Gateway] -> [WebApp] : HTTP
+web-app --> db-main : reads
+A -[#red]> B : alert
+A ->x B : lost
+A <|--- B : inherits
+@enduml
+"""
+    diag = parse_diagram(
+        raw,
+        {"source_id": "views", "start_line": 1, "end_line": 8},
+        "DevelopmentView",
+        "Component",
+    )
+    assert diag["unknown_lines"] == []
+    edges = {(e["source"], e["target"], e["label"]) for e in diag["edges"]}
+    assert ("WebApp", "Database", "SQL") in edges
+    assert ("API Gateway", "WebApp", "HTTP") in edges
+    assert ("web-app", "db-main", "reads") in edges
+    assert ("A", "B", "alert") in edges
+    assert ("A", "B", "lost") in edges
+    assert ("A", "B", "inherits") in edges

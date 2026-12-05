@@ -53,10 +53,20 @@ _ACTIVITY_KW_RE = re.compile(
     re.I,
 )
 
-_ENDPOINT_PAT = r'(?:\[\*\]|\([^)\r\n]+\)|"[^"\r\n]+"|[A-Za-z0-9_.]+)'
+_ENDPOINT_PAT = (
+    r'(?:\[\*\]|\[[^\]\r\n]+\]|\([^)\r\n]+\)|"[^"\r\n]+"|[A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*)'
+)
+_ARROW_STYLE = r"(?:\[[^\]\r\n]+\])?"
 _ARROW_RE = re.compile(
     rf"^({_ENDPOINT_PAT})\s*"
-    r"(<\|--|--\|>|\*--|--\*|o--|--o|<<--|<<-|->>|-->>|<--+|--+>|<\.\.|\.\.>|<-|->|--|\.\.)"
+    r"("
+    r"<\|--+|--+\|>|\*--+|--+\*|o--+|--+o|"
+    r"<<--+|--+>>|<<-|->>|"
+    rf"(?:[xo])?<+{_ARROW_STYLE}-+(?:[xo])?|"
+    rf"(?:[xo])?-+{_ARROW_STYLE}-*>(?:[xo])?|"
+    rf"(?:[xo])?<\.\.+|\.\.+>(?:[xo])?|"
+    r"--+|\.\.+"
+    r")"
     rf"\s*({_ENDPOINT_PAT})"
     r"(?:\s*:\s*(.+))?$"
 )
@@ -64,6 +74,8 @@ _ARROW_RE = re.compile(
 
 def _strip_quotes_parens(token: str) -> str:
     s = token.strip()
+    if s != "[*]" and s.startswith("[") and s.endswith("]") and len(s) >= 2:
+        s = s[1:-1].strip()
     if s.startswith("(") and s.endswith(")") and len(s) >= 2:
         s = s[1:-1].strip()
     if s.startswith('"') and s.endswith('"') and len(s) >= 2:
@@ -350,8 +362,13 @@ def _parse_diagram_internal(
                 or (declared_kind or "").lower() == "state"
                 or any(e["kind"] == "state" for e in entities)
             )
-            is_msg = op in {"->>", "-->>", "->"} or (
-                not is_state and (declared_kind or "").lower() in {"sequence", "collaboration"}
+            is_bracket_comp = (raw_src.startswith("[") and raw_src != "[*]") or (
+                raw_dst.startswith("[") and raw_dst != "[*]"
+            )
+            is_msg = (
+                op in {"->>", "-->>"}
+                or (op == "->" and not is_bracket_comp)
+                or (not is_state and (declared_kind or "").lower() in {"sequence", "collaboration"})
             )
             if is_state:
                 trans_order += 1
