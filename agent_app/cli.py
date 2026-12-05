@@ -18,8 +18,11 @@ from .config import (
     BASE_URL_ENV_VAR,
     PROVIDER_ENV_VAR,
     REQUIRED_MODEL,
+    format_terminal_status,
+    is_official_submission_run,
     load_settings,
     resolve_key,
+    sanitize_base_url_for_log,
     validate_settings,
 )
 from .engine import AgentEngine
@@ -302,6 +305,13 @@ def main(
             else ([key] if key else [])
         )
         redactor = Redactor(secrets)
+        official = is_official_submission_run(settings)
+        clean_url = sanitize_base_url_for_log(settings.base_url)
+        print(
+            f"[HEADER] provider={settings.provider} base_url={clean_url} "
+            f"model={settings.model} official_submission_run={str(official).lower()}",
+            file=sys.stderr,
+        )
         cancel = threading.Event()
         prev_handler = None
         is_main = threading.current_thread() is threading.main_thread()
@@ -357,10 +367,21 @@ def main(
         else:
             cost_disp = f"${result.estimated_cost_usd}"
 
+        status_disp = format_terminal_status(
+            result.status.value,
+            settings.provider,
+            settings.model,
+            official=official,
+        )
         print(
             json.dumps(
                 {
                     "status": result.status.value,
+                    "status_display": status_disp,
+                    "provider": settings.provider,
+                    "base_url": clean_url,
+                    "model": settings.model,
+                    "official_submission_run": official,
                     "root": str(result.root) if result.root else None,
                     "reason": redactor.clean_str(result.reason),
                     "estimated_cost_usd": str(result.estimated_cost_usd),

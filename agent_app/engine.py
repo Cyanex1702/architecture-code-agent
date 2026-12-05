@@ -7,12 +7,18 @@ from decimal import Decimal
 from typing import Any
 
 from .budget import Budget
-from .config import validate_settings
+from .config import (
+    format_terminal_status,
+    is_official_submission_run,
+    sanitize_base_url_for_log,
+    validate_settings,
+)
 from .context import Context, checkpoint
 from .errors import AgentError, Cancelled, InputError, ProviderError, check_cancel
 from .events import EventSink, Redactor
 from .llm import ModelClient
 from .models import (
+    OLLAMA_DUMMY_KEY,
     Approve,
     Cancel,
     Emit,
@@ -336,7 +342,14 @@ class AgentEngine:
     def run(self, request: RunRequest, key: str, cancel: Cancel) -> RunResult:
         """Execute a complete bounded generation run."""
         validate_settings(request.settings)
-        redactor = Redactor([key])
+        secrets = (
+            []
+            if (request.settings.provider == "ollama" and key == OLLAMA_DUMMY_KEY)
+            else ([key] if key else [])
+        )
+        redactor = Redactor(secrets)
+        official = is_official_submission_run(request.settings)
+        clean_url = sanitize_base_url_for_log(request.settings.base_url)
         self._seen_call_ids = set()
         self._allow_execution_active = bool(request.allow_execution)
         phase_timeline: list[Json] = []
@@ -351,6 +364,18 @@ class AgentEngine:
             self._emit(ev)
 
         self._emit_fn = combined_emit
+        self._emit_event(
+            "header",
+            Phase.PREPROCESS,
+            f"provider={request.settings.provider} base_url={clean_url} "
+            f"model={request.settings.model} official_submission_run={str(official).lower()}",
+            {
+                "provider": request.settings.provider,
+                "base_url": clean_url,
+                "model": request.settings.model,
+                "official_submission_run": official,
+            },
+        )
         budget = (
             Budget(request.settings, clock=self._clock) if self._clock else Budget(request.settings)
         )
@@ -566,7 +591,10 @@ class AgentEngine:
             )
             plan_doc = plan_store.get() if plan_store is not None else None
             settings_summary = {
+                "provider": request.settings.provider,
+                "base_url": clean_url,
                 "model": request.settings.model,
+                "official_submission_run": official,
                 "max_calls": request.settings.max_calls,
                 "max_tools": request.settings.max_tools,
                 "max_seconds": request.settings.max_seconds,
@@ -592,12 +620,20 @@ class AgentEngine:
                 report_error = f"REPORT_FAILED: {exc}"
 
             final_reason = reason if report_error is None else f"{reason} ({report_error})"
+            status_display = format_terminal_status(
+                status.value,
+                request.settings.provider,
+                request.settings.model,
+                official=official,
+            )
             self._emit_event(
                 "terminal",
                 Phase.REPORT,
-                f"Run finished with status={status.value}: {final_reason}",
+                f"Run finished with status={status_display}: {final_reason}",
                 {
                     "status": status.value,
+                    "status_display": status_display,
+                    "official_submission_run": official,
                     "root": str(ws.root),
                     "reason": final_reason,
                     "calls_used": budget.calls_used,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .config import REQUIRED_MODEL, format_terminal_status, sanitize_base_url_for_log
 from .events import Redactor
 from .llm import DEEPSEEK_BASE_URL
 from .models import Json, RunStatus, utc_now_iso
@@ -70,17 +71,33 @@ def write_report(
     workspace.write_meta("manifest.json", scrub.clean(manifest))
     workspace.write_meta("verification.json", scrub.clean(verification))
 
+    prov = str((settings_summary or {}).get("provider") or budget.get("provider") or "deepseek")
+    raw_url = str((settings_summary or {}).get("base_url") or DEEPSEEK_BASE_URL)
+    clean_url = sanitize_base_url_for_log(raw_url)
+    mdl = str((settings_summary or {}).get("model") or REQUIRED_MODEL)
+    if settings_summary is not None and "official_submission_run" in settings_summary:
+        official = bool(settings_summary["official_submission_run"])
+    else:
+        official = (
+            prov == "deepseek"
+            and mdl.strip() == REQUIRED_MODEL
+            and clean_url.rstrip("/") == DEEPSEEK_BASE_URL
+        )
+    status_display = format_terminal_status(status.value, prov, mdl, official=official)
+
     lines: list[str] = [
         "# Architecture Code Agent Run Report",
         "",
         f"- **Run ID:** `{workspace.root.name}`",
-        f"- **Terminal Status:** `{status.value}`",
+        f"- **Terminal Status:** `{scrub.clean_str(status_display)}`",
         f"- **Reason:** {scrub.clean_str(reason)}",
         f"- **Generated At (UTC):** {utc_now_iso()}",
-        f"- **Endpoint Host:** `{DEEPSEEK_BASE_URL}`",
+        f"- **Provider:** `{scrub.clean_str(prov)}`",
+        f"- **Base URL:** `{scrub.clean_str(clean_url)}`",
+        f"- **Model:** `{scrub.clean_str(mdl)}`",
+        f"- official_submission_run: {'true' if official else 'false'}",
     ]
     if settings_summary:
-        lines.append(f"- **Model:** `{settings_summary.get('model', '')}`")
         lines.append(f"- **Settings (redacted):** `{scrub.clean(settings_summary)}`")
 
     lines.extend(["", "## Inputs"])

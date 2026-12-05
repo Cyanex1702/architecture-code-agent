@@ -182,6 +182,35 @@ def is_official_submission_run(settings: Settings) -> bool:
     )
 
 
+def sanitize_base_url_for_log(base_url: str) -> str:
+    """Strip any userinfo, query parameters, or fragments before logging a base URL."""
+    cleaned = (base_url or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = f"{host}:{parsed.port}" if parsed.port else host
+        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    except Exception:
+        return cleaned
+
+
+def format_terminal_status(
+    status_value: str,
+    provider: str,
+    model: str,
+    *,
+    official: bool,
+) -> str:
+    """Format terminal status with testing-mode label when not an official submission run."""
+    if official:
+        return status_value
+    return f"{status_value} (testing mode: {provider} / {model})"
+
+
 def validate_settings(settings: Settings) -> None:
     """Validate Settings bounds; raise InputError on invalid values."""
     if not isinstance(settings.provider, str) or settings.provider not in VALID_PROVIDERS:

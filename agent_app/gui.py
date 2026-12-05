@@ -20,6 +20,7 @@ from .config import (
     REQUIRED_MODEL,
     config_dir,
     delete_key,
+    format_terminal_status,
     is_official_submission_run,
     load_key,
     load_settings,
@@ -808,8 +809,14 @@ class AgentWindow:
                 self._total_tokens = res.usage.input_tokens + res.usage.output_tokens
                 self._est_cost = res.estimated_cost_usd
                 self._set_running_ui(False)
-                self._update_status(res.status.value)
-                self._append_log(f"Run finished [{res.status.value}] at {res.root}: {res.reason}")
+                status_disp = format_terminal_status(
+                    res.status.value,
+                    self._settings.provider,
+                    self._settings.model,
+                    official=is_official_submission_run(self._settings),
+                )
+                self._update_status(status_disp)
+                self._append_log(f"Run finished [{status_disp}] at {res.root}: {res.reason}")
                 if self._closing:
                     self._root.destroy()
                     return
