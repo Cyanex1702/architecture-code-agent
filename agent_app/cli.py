@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import signal
 import sys
 import threading
@@ -13,12 +14,28 @@ from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .config import load_settings, resolve_key, validate_settings
+from .config import (
+    BASE_URL_ENV_VAR,
+    PROVIDER_ENV_VAR,
+    REQUIRED_MODEL,
+    load_settings,
+    resolve_key,
+    validate_settings,
+)
 from .engine import AgentEngine
 from .errors import AgentError, Cancelled, InputError
 from .events import Redactor
 from .llm import DeepSeekClient
-from .models import ApprovalRequest, RunEvent, RunRequest, RunStatus, Settings
+from .models import (
+    OLLAMA_DUMMY_KEY,
+    PROVIDER_PRESETS,
+    VALID_PROVIDERS,
+    ApprovalRequest,
+    RunEvent,
+    RunRequest,
+    RunStatus,
+    Settings,
+)
 from .preprocess import preprocess
 from .report import write_report
 from .workspace import Workspace, sha256_bytes
@@ -28,7 +45,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for preprocess and run subcommands."""
     parser = argparse.ArgumentParser(
         prog="python -m agent_app",
-        description="Architecture Code Agent headless CLI.",
+        description=(
+            "Architecture Code Agent headless CLI. DeepSeek (deepseek-v4-pro via official "
+            "https://api.deepseek.com) is the default and required for the assignment; "
+            "other providers are for testing only."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -44,7 +65,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p_run = sub.add_parser(
         "run",
-        help="Run end-to-end architecture-to-repository generation using DeepSeek official API.",
+        description=(
+            "Run architecture-to-repository generation. DeepSeek (deepseek-v4-pro) is the "
+            "default and required for the assignment; non-DeepSeek providers are for testing only."
+        ),
+        help=(
+            "Run end-to-end generation (default: official DeepSeek deepseek-v4-pro, "
+            "required for the assignment)."
+        ),
     )
     p_run.add_argument(
         "--doc", type=Path, required=True, help="Path to Architecture_Documentation.md"
@@ -54,7 +82,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_run.add_argument(
         "--accept-remote-processing",
         action="store_true",
-        help="Acknowledge that selected documents and generated snippets are sent to DeepSeek API.",
+        help="Acknowledge sending selected documents and workspace snippets to the configured API.",
     )
     p_run.add_argument(
         "--allow-execution",
@@ -67,7 +95,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Non-interactive approval for isolated CI or pre-reviewed environments only.",
     )
     p_run.add_argument(
-        "--model", type=str, default=None, help="Override model ID (default: deepseek-v4-pro)"
+        "--provider",
+        choices=list(VALID_PROVIDERS),
+        default=None,
+        help=(
+            "Provider preset: 'deepseek' (default, required for the assignment) or "
+            "'ollama', 'openrouter', 'custom' (testing only; env: AGENT_PROVIDER)."
+        ),
+    )
+    p_run.add_argument(
+        "--base-url",
+        type=str,
+        default=None,
+        help="Override provider base URL (env: AGENT_BASE_URL; http:// only for localhost).",
+    )
+    p_run.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help=(
+            "Model ID (default: deepseek-v4-pro for deepseek, required for the assignment; "
+            "required with no default for other providers)."
+        ),
     )
     p_run.add_argument("--max-calls", type=int, default=None)
     p_run.add_argument("--max-tools", type=int, default=None)
@@ -99,9 +148,40 @@ def cli_approve(request: ApprovalRequest) -> bool:
 
 
 def _apply_overrides(base: Settings, args: argparse.Namespace) -> Settings:
-    updates: dict[str, object] = {}
+    cli_prov = getattr(args, "provider", None)
+    env_prov = os.environ.get(PROVIDER_ENV_VAR, "").strip() or None
+    provider = cli_prov or env_prov or base.provider or "deepseek"
+    if provider not in VALID_PROVIDERS:
+        raise InputError(
+            "SETTINGS_INVALID",
+            f"Invalid provider {provider!r}; expected one of {', '.join(VALID_PROVIDERS)}.",
+        )
+
+    cli_url = getattr(args, "base_url", None)
+    env_url = os.environ.get(BASE_URL_ENV_VAR, "").strip() or None
+    if cli_url is not None:
+        base_url = cli_url
+    elif env_url is not None:
+        base_url = env_url
+    elif provider != base.provider:
+        base_url = PROVIDER_PRESETS.get(provider, "")
+    else:
+        base_url = base.base_url
+
+    cli_model = getattr(args, "model", None)
+    if cli_model is not None:
+        model = cli_model
+    elif provider != base.provider:
+        model = REQUIRED_MODEL if provider == "deepseek" else ""
+    else:
+        model = base.model
+
+    updates: dict[str, object] = {
+        "provider": provider,
+        "base_url": base_url,
+        "model": model,
+    }
     for field_name in (
-        "model",
         "max_calls",
         "max_tools",
         "max_seconds",
@@ -203,16 +283,25 @@ def main(
             key = key_resolver()
         else:
             try:
-                key = resolve_key(None)
+                key = (
+                    resolve_key(None)
+                    if settings.provider == "deepseek"
+                    else resolve_key(None, provider=settings.provider)
+                )
             except InputError:
                 if sys.stdin and sys.stdin.isatty():
-                    key = getpass.getpass("DeepSeek API key: ").strip()
+                    key = getpass.getpass(f"{settings.provider} API key: ").strip()
                     if not key:
                         raise
                 else:
                     raise
 
-        redactor = Redactor([key])
+        secrets = (
+            []
+            if (settings.provider == "ollama" and key == OLLAMA_DUMMY_KEY)
+            else ([key] if key else [])
+        )
+        redactor = Redactor(secrets)
         cancel = threading.Event()
         prev_handler = None
         is_main = threading.current_thread() is threading.main_thread()
