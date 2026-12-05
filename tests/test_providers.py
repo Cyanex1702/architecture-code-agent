@@ -300,6 +300,126 @@ def test_fail_fast_ollama_unreachable_tool_calling_400_and_model_404() -> None:
     assert "ollama" in exc_404.value.message
 
 
+def test_deepseek_400_tool_keywords_keep_protocol_error_and_provider_timeouts_and_labels() -> None:
+    from openai import APITimeoutError
+
+    from agent_app.llm import _build_openai_client
+
+    # 1. DeepSeek HTTP 400 mentioning 'tool' or 'function' stays PROVIDER_PROTOCOL
+    for err_msg in (
+        "Invalid 'messages[3]': tool_call_id 'abc' not found",
+        "Duplicate function name in tools",
+    ):
+
+        class Ds400Client:
+            def __init__(self, _k: str, m: str = err_msg) -> None:
+                self._m = m
+                self.chat = SimpleNamespace(completions=self)
+
+            def create(self, **_kw):
+                req = httpx.Request("POST", DEEPSEEK_BASE_URL)
+                resp = httpx.Response(400, request=req)
+                raise APIStatusError(self._m, response=resp, body=None)
+
+        s_ds = Settings()
+        c_ds = DeepSeekClient(
+            "sk-ds-test-12345678", s_ds, Budget(s_ds), lambda _e: None, client_factory=Ds400Client
+        )
+        with pytest.raises(ProviderError) as exc_ds:
+            c_ds.complete([{"role": "user", "content": "hi"}], [], 512, threading.Event())
+        assert exc_ds.value.code == "PROVIDER_PROTOCOL"
+        assert "Pick a model" not in exc_ds.value.message
+
+    # 2. Real Ollama message "... does not support tools" triggers friendly message once
+    ol_attempts = 0
+
+    class OlNoToolsClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **_kw):
+            nonlocal ol_attempts
+            ol_attempts += 1
+            req = httpx.Request("POST", OLLAMA_BASE_URL)
+            resp = httpx.Response(400, request=req)
+            raise APIStatusError(
+                "registry.ollama.ai/library/smollm:135m does not support tools",
+                response=resp,
+                body=None,
+            )
+
+    s_ol = Settings(provider="ollama", model="smollm:135m")
+    c_ol = DeepSeekClient(
+        "ollama", s_ol, Budget(s_ol), lambda _e: None, client_factory=OlNoToolsClient
+    )
+    with pytest.raises(ProviderError) as exc_ol:
+        c_ol.complete([{"role": "user", "content": "hi"}], [], 512, threading.Event())
+    assert ol_attempts == 1
+    assert "does not support tool calling" in exc_ol.value.message
+
+    # 3. Timeout/connection/retry messages name the active provider cleanly
+    class TimeoutRetryClient:
+        def __init__(self, _k: str) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **_kw):
+            self.calls += 1
+            if self.calls == 1:
+                raise APITimeoutError(request=httpx.Request("POST", OLLAMA_BASE_URL))
+            raise APITimeoutError(request=httpx.Request("POST", OLLAMA_BASE_URL))
+
+    events_ol: list = []
+    s_ol_t = Settings(provider="ollama", model="qwen2.5:3b")
+    c_ol_t = DeepSeekClient(
+        "ollama",
+        s_ol_t,
+        Budget(s_ol_t),
+        events_ol.append,
+        client_factory=TimeoutRetryClient,
+        rng=lambda: 0.0,
+    )
+    with pytest.raises(ProviderError) as exc_to:
+        c_ol_t.complete([{"role": "user", "content": "hi"}], [], 512, threading.Event())
+    assert "Ollama request timed out." in exc_to.value.message
+    assert any("Retrying Ollama request" in e.message for e in events_ol)
+
+    class ConnCustomClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **_kw):
+            raise APIConnectionError(request=httpx.Request("POST", "https://example.com/v1"))
+
+    s_cu = Settings(provider="custom", base_url="https://example.com/v1", model="m1")
+    c_cu = DeepSeekClient(
+        "sk-custom-123",
+        s_cu,
+        Budget(s_cu),
+        lambda _e: None,
+        client_factory=ConnCustomClient,
+        rng=lambda: 0.0,
+    )
+    # Speed up retry backoff in test
+    c_cu._sleep_backoff = lambda *_a: None  # type: ignore[method-assign]
+    with pytest.raises(ProviderError) as exc_cu:
+        c_cu.complete([{"role": "user", "content": "hi"}], [], 512, threading.Event())
+    assert "Custom server network connection failed." in exc_cu.value.message
+
+    # 4. Read timeout is 600s for Ollama/Custom and 60s for DeepSeek
+    ds_sdk = _build_openai_client("sk-1", DEEPSEEK_BASE_URL, provider="deepseek")
+    ol_sdk = _build_openai_client("ollama", OLLAMA_BASE_URL, provider="ollama")
+    cu_sdk = _build_openai_client("sk-2", "https://example.com/v1", provider="custom")
+    try:
+        assert ds_sdk.timeout.read == 60.0
+        assert ol_sdk.timeout.read == 600.0
+        assert cu_sdk.timeout.read == 600.0
+    finally:
+        ds_sdk.close()
+        ol_sdk.close()
+        cu_sdk.close()
+
+
 def test_cli_simulated_server_via_base_url_records_report_headers_and_redacts_keys(
     tmp_path: Path,
     tiny_fixture_paths: tuple[Path, Path],

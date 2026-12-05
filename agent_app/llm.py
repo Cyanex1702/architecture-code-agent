@@ -58,8 +58,23 @@ def tool_message(call: ToolCall, result: ToolResult) -> Json:
     return tool_message_from_result(call, result)
 
 
-def _build_openai_client(key: str, base_url: str = DEEPSEEK_BASE_URL) -> OpenAI:
-    timeout = httpx.Timeout(60.0, connect=10.0, write=15.0, pool=10.0)
+def _provider_display_name(provider: str) -> str:
+    return {
+        "deepseek": "DeepSeek",
+        "ollama": "Ollama",
+        "openrouter": "OpenRouter",
+        "custom": "Custom server",
+    }.get(provider, provider)
+
+
+def _build_openai_client(
+    key: str,
+    base_url: str = DEEPSEEK_BASE_URL,
+    *,
+    provider: str = "deepseek",
+) -> OpenAI:
+    read_timeout = 600.0 if provider in {"ollama", "custom"} else 60.0
+    timeout = httpx.Timeout(read_timeout, connect=10.0, write=15.0, pool=10.0)
     host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
     if host in {"localhost", "127.0.0.1", "::1"}:
         return OpenAI(
@@ -173,6 +188,19 @@ def _parse_retry_after(exc: APIStatusError) -> float | None:
     return None
 
 
+_UNSUPPORTED_TOOLS_PHRASES = (
+    "does not support tools",
+    "does not support tool",
+    "doesn't support tools",
+    "doesn't support tool",
+    "tool use is not supported",
+    "tools are not supported",
+    "support tool use",
+    "function calling is not supported",
+    "does not support function",
+)
+
+
 def _map_status_error(
     exc: APIStatusError,
     *,
@@ -183,7 +211,7 @@ def _map_status_error(
     body = getattr(exc, "body", None)
     msg = f"{exc} {body}" if body is not None else str(exc)
     low = msg.lower()
-    prov_label = "DeepSeek" if provider == "deepseek" else provider
+    prov_label = _provider_display_name(provider)
     if status in (401, 403):
         return ProviderError("AUTH_FAILED", f"{prov_label} API authentication failed ({status}).")
     if status == 402:
@@ -198,7 +226,11 @@ def _map_status_error(
         kw in low for kw in ("context_length", "maximum context", "too many tokens")
     ):
         return ProviderError("CONTEXT_LIMIT", "Provider rejected request for context length (400).")
-    if status == 400 and any(kw in low for kw in ("tool", "tools", "function", "functions")):
+    if (
+        provider != "deepseek"
+        and status == 400
+        and any(phrase in low for phrase in _UNSUPPORTED_TOOLS_PHRASES)
+    ):
         return ProviderError(
             "MODEL_UNAVAILABLE",
             "This model does not support tool calling. "
@@ -270,7 +302,7 @@ class DeepSeekClient:
         self._client = (
             client_factory(key)
             if client_factory is not None
-            else _build_openai_client(key, settings.base_url)
+            else _build_openai_client(key, settings.base_url, provider=settings.provider)
         )
 
     def close(self) -> None:
@@ -320,9 +352,10 @@ class DeepSeekClient:
                 raise
             except APITimeoutError as exc:
                 self._budget.settle(reservation, None, charge_estimate=True)
+                prov_label = _provider_display_name(self._settings.provider)
                 last_err = ProviderError(
                     "NETWORK_TIMEOUT",
-                    "DeepSeek request timed out.",
+                    f"{prov_label} request timed out.",
                     retryable=True,
                 )
                 if attempt >= MAX_RETRY_ATTEMPTS:
@@ -338,9 +371,10 @@ class DeepSeekClient:
                         "Start Ollama and pull the model first.",
                         retryable=False,
                     ) from exc
+                prov_label = _provider_display_name(self._settings.provider)
                 last_err = ProviderError(
                     "PROVIDER_UNAVAILABLE",
-                    f"{self._settings.provider} network connection failed.",
+                    f"{prov_label} network connection failed.",
                     retryable=True,
                 )
                 if attempt >= MAX_RETRY_ATTEMPTS:
@@ -375,11 +409,14 @@ class DeepSeekClient:
     def _sleep_backoff(self, attempt: int, retry_after: float | None, cancel: Cancel) -> None:
         base = 1.0 if attempt == 1 else 2.0
         delay = retry_after if retry_after is not None else min(30.0, base + (self._rng() * 0.25))
+        prov_label = _provider_display_name(self._settings.provider)
         self._emit(
             RunEvent(
                 kind="retry",
                 phase=Phase.PLAN,
-                message=f"Retrying DeepSeek request after {delay:.2f}s (attempt {attempt + 1}).",
+                message=(
+                    f"Retrying {prov_label} request after {delay:.2f}s (attempt {attempt + 1})."
+                ),
                 data={"attempt": attempt + 1, "delay_s": round(delay, 2)},
                 at=utc_now_iso(),
             )
@@ -400,7 +437,9 @@ def probe(
     """Perform a small explicit opt-in probe against the configured provider API."""
     check_cancel(cancel)
     client = (
-        client_factory(key) if client_factory is not None else _build_openai_client(key, base_url)
+        client_factory(key)
+        if client_factory is not None
+        else _build_openai_client(key, base_url, provider=provider)
     )
 
     def _close_probe() -> None:
