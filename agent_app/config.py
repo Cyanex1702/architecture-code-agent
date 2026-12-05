@@ -151,17 +151,24 @@ def validate_base_url(base_url: str) -> str:
         raise InputError(
             "SETTINGS_INVALID", "Base URL contains whitespace, control chars, or is too long."
         )
-    parsed = urllib.parse.urlsplit(cleaned)
-    scheme = parsed.scheme.lower()
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError as exc:
+        raise InputError("SETTINGS_INVALID", f"Invalid base URL: {exc}") from exc
+
     if scheme not in {"http", "https"}:
         raise InputError(
             "SETTINGS_INVALID",
             f"Unsupported base URL scheme {parsed.scheme!r}; "
             "use https:// (or http:// for localhost only).",
         )
-    host = (parsed.hostname or "").lower()
     if not host:
         raise InputError("SETTINGS_INVALID", "Base URL must specify a valid host.")
+    if port is not None and not (1 <= port <= 65535):
+        raise InputError("SETTINGS_INVALID", "Base URL port must be between 1 and 65535.")
     if parsed.username or parsed.password:
         raise InputError("SETTINGS_INVALID", "Base URL must not contain embedded credentials.")
     if scheme == "http" and host not in _LOCAL_HTTP_HOSTS:
@@ -219,6 +226,15 @@ def validate_settings(settings: Settings) -> None:
             f"Provider must be one of {', '.join(VALID_PROVIDERS)}.",
         )
     validate_base_url(settings.base_url)
+    if (
+        settings.provider == "deepseek"
+        and settings.base_url.strip().rstrip("/") != DEEPSEEK_BASE_URL
+    ):
+        raise InputError(
+            "SETTINGS_INVALID",
+            "Provider 'deepseek' must use the official base URL https://api.deepseek.com. "
+            "Use provider 'custom' with AGENT_API_KEY to target another server.",
+        )
 
     if not isinstance(settings.model, str) or not settings.model.strip():
         if settings.provider != "deepseek":

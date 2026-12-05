@@ -81,12 +81,70 @@ def test_base_url_validation_accepts_valid_urls(valid_url: str) -> None:
         "http://openrouter.ai/api/v1",
         "http://192.168.1.50:11434/v1",
         "https://user:secret@example.com/v1",
+        "http://[::1]@evil.com",
+        "http://localhost:99999",
     ],
 )
 def test_base_url_validation_rejects_unsafe_urls(bad_url: str) -> None:
     with pytest.raises(InputError) as exc:
         validate_base_url(bad_url)
     assert exc.value.code == "SETTINGS_INVALID"
+
+
+def test_deepseek_provider_rejects_non_official_base_url(
+    tmp_path: Path,
+    tiny_fixture_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(InputError) as exc:
+        validate_settings(Settings(provider="deepseek", base_url="http://127.0.0.1:8080/v1"))
+    assert exc.value.code == "SETTINGS_INVALID"
+    assert "official base URL" in exc.value.message
+
+    # Tampered config.json with provider=deepseek and non-official base_url resets safely to default
+    (tmp_path / "config.json").write_text(
+        json.dumps({"provider": "deepseek", "base_url": "http://127.0.0.1:8080/v1"}),
+        encoding="utf-8",
+    )
+    loaded = load_settings(base_dir=tmp_path)
+    assert loaded.provider == "deepseek"
+    assert loaded.base_url == DEEPSEEK_BASE_URL
+
+    # CLI refuses --provider deepseek --base-url <other> and AGENT_BASE_URL <other>
+    doc_p, view_p = tiny_fixture_paths
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-never-leak-123456")
+    rc1 = cli_main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path / "r1"),
+            "--accept-remote-processing",
+            "--provider",
+            "deepseek",
+            "--base-url",
+            "http://127.0.0.1:8080/v1",
+        ]
+    )
+    assert rc1 == 2
+
+    monkeypatch.setenv("AGENT_BASE_URL", "http://127.0.0.1:8080/v1")
+    rc2 = cli_main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path / "r2"),
+            "--accept-remote-processing",
+        ]
+    )
+    assert rc2 == 2
 
 
 @pytest.mark.parametrize("provider", ["ollama", "openrouter", "custom"])

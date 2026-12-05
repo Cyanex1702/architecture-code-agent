@@ -1285,7 +1285,11 @@ def test_engine_real_http_and_real_runner_multi_turn_plan_and_verify_gate(
                 doc_p,
                 view_p,
                 tmp_path,
-                Settings(base_url=f"http://127.0.0.1:{port}/v1"),
+                Settings(
+                    provider="custom",
+                    base_url=f"http://127.0.0.1:{port}/v1",
+                    model="deepseek-v4-pro",
+                ),
                 allow_execution=True,
             ),
             "sk-local-http-test-123456",
