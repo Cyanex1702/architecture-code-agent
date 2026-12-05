@@ -11,8 +11,8 @@ A Windows desktop coding agent that turns architectural Markdown and PlantUML do
 ## 1. Quick Start (Windows Executable)
 
 1. Download or build `dist\ArchitectureCodeAgent.exe` (Windows 10/11 x64; no Python installation required to launch the desktop GUI and generate code).
-   - **Latest verified build:** `21,849,419` bytes
-   - **SHA256:** `2679DAB2CFFBCD5210E949715D999B6286EC514F9B051F06F5F5C13F787A0F5E`
+   - **Latest verified build:** `21,849,198` bytes
+   - **SHA256:** `E3C1CDDB45EF069DC9185332C070D510BCF3E38B52621A80EE19CCEC8E51297F`
    - **SmartScreen notice:** The executable is unsigned; Windows SmartScreen may warn on first launch. Always verify the SHA256 checksum before running.
 2. Double-click `ArchitectureCodeAgent.exe` to open the desktop window.
 3. Enter your DeepSeek API key (`deepseek-v4-pro` required; optionally enable **Remember securely on this Windows account** to store it using Windows DPAPI).
@@ -175,8 +175,8 @@ See [docs/security.md](docs/security.md) for the complete threat model. Key boun
   - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `51 files already formatted` (exit `0`)
   - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`155 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`models.py` 98%, `report.py` 98%, `preprocess.py` 93%, `plantuml.py` 91%, `budget.py` 90%, `verify.py` 90%, `context.py` 90%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%).
 - **Windows Build & Smoke Test:**
-  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,849,419` bytes, SHA256 `2679DAB2CFFBCD5210E949715D999B6286EC514F9B051F06F5F5C13F787A0F5E`, verified zero bundled `_pytest` modules).
-  - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.1.0", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
+  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,849,198` bytes, SHA256 `E3C1CDDB45EF069DC9185332C070D510BCF3E38B52621A80EE19CCEC8E51297F`, verified zero bundled `_pytest` modules).
+  - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.2.0", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
 - **CI Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) and [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) pinned to exact commit SHAs.
 - **Fallback Status:** Not used; the primary Windows onefile desktop `.exe` built and passed self-test.
 - **Demo & Acceptance:** See [docs/demo.md](docs/demo.md) and [docs/acceptance.md](docs/acceptance.md).
