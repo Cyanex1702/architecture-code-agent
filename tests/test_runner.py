@@ -459,3 +459,39 @@ def test_runner_v2_pip_archives_npm_prerelease_and_lockfile_validation(tmp_path:
     with pytest.raises(PolicyError) as exc_evil_url:
         npm_runner.run(Recipe.NODE_INSTALL.value, 30)
     assert exc_evil_url.value.code == "POLICY_DENIED"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object test")
+def test_runner_windows_job_object_kills_detached_grandchild(tmp_path: Path) -> None:
+    """Verify real Windows Job Object terminates a detached grandchild on timeout (V2-4)."""
+    import psutil
+
+    ws = Workspace.create(tmp_path)
+    ws.atomic_write("requirements.txt", "pytest==9.2.0\n", create_only=True)
+    ws.atomic_write("tests/test_ok.py", "def test_ok(): assert True\n", create_only=True)
+    venv_py = ws.project / ".venv" / "Scripts" / "python.exe"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("", encoding="utf-8")
+
+    pid_file = tmp_path / "detached_grandchild.pid"
+    ext_py = Path(getattr(sys, "_base_executable", sys.executable))
+    real_popen = __import__("subprocess").Popen
+    script = (
+        "import subprocess, sys, time, pathlib; "
+        "flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], "
+        "creationflags=flags); "
+        f"pathlib.Path(r'{pid_file}').write_text(str(p.pid)); "
+        "time.sleep(30)"
+    )
+
+    def spawn_detached(_argv, **kwargs):
+        return real_popen([str(ext_py), "-c", script], **kwargs)
+
+    runner = _make_runner(ws, python_exe=ext_py, popen_factory=spawn_detached)
+    res = runner.run(Recipe.PY_TEST.value, 1)
+    assert res.timed_out is True
+    assert pid_file.is_file(), "Detached grandchild never started"
+    gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    time.sleep(0.3)
+    assert not psutil.pid_exists(gc_pid), f"Detached grandchild {gc_pid} survived Job Object kill"

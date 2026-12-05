@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -213,6 +215,8 @@ class CommandRunner:
         self._lock = threading.Lock()
         self._active_proc: Any = None
         self._job_handle: Any = None
+        self._active_token: str | None = None
+        self._pre_spawn_child_pids: set[int] = set()
 
     def available_recipes(self) -> list[str]:
         recipes: list[str] = []
@@ -470,9 +474,26 @@ class CommandRunner:
         env: dict[str, str],
         timeout_seconds: float,
     ) -> tuple[int, str, str, bool, bool]:
+        if sys.platform.startswith("linux"):
+            try:
+                ctypes.CDLL("libc.so.6").prctl(36, 1, 0, 0, 0)
+            except Exception:
+                pass
+
+        spawn_token = uuid.uuid4().hex
+        child_env = dict(env)
+        child_env["_ACA_RUNNER_TOKEN"] = spawn_token
+
+        pre_pids: set[int] = set()
+        if sys.platform != "win32":
+            try:
+                pre_pids = {c.pid for c in psutil.Process(os.getpid()).children(recursive=True)}
+            except Exception:
+                pre_pids = set()
+
         kwargs: dict[str, Any] = {
             "cwd": str(self._workspace.project),
-            "env": env,
+            "env": child_env,
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
@@ -488,6 +509,8 @@ class CommandRunner:
         proc = self._popen_factory(argv, **kwargs)
         with self._lock:
             self._active_proc = proc
+            self._active_token = spawn_token
+            self._pre_spawn_child_pids = pre_pids
             if sys.platform == "win32":
                 try:
                     import win32api  # type: ignore[import-untyped]
@@ -568,6 +591,8 @@ class CommandRunner:
 
         with self._lock:
             self._active_proc = None
+            self._active_token = None
+            self._pre_spawn_child_pids = set()
             if self._job_handle is not None and sys.platform == "win32":
                 try:
                     import win32api  # type: ignore[import-untyped]
@@ -788,6 +813,8 @@ class CommandRunner:
         with self._lock:
             proc = self._active_proc
             job_handle = self._job_handle
+            active_token = self._active_token
+            pre_pids = set(self._pre_spawn_child_pids)
         if job_handle is not None and sys.platform == "win32":
             try:
                 import win32job  # type: ignore[import-untyped]
@@ -815,7 +842,34 @@ class CommandRunner:
                     parent.kill()
                 except psutil.NoSuchProcess:
                     pass
+                if sys.platform != "win32":
+                    self._reap_posix_detached(active_token, pre_pids)
             else:
                 proc.kill()
         except Exception:
             pass
+
+    def _reap_posix_detached(self, active_token: str | None, pre_pids: set[int]) -> None:
+        """Reap reparented subreaper descendants and token-tagged detached processes on POSIX."""
+        me = os.getpid()
+        targets: dict[int, psutil.Process] = {}
+        try:
+            for child in psutil.Process(me).children(recursive=True):
+                if child.pid not in pre_pids and child.pid != me:
+                    targets[child.pid] = child
+        except Exception:
+            pass
+        if active_token:
+            for cand in psutil.process_iter(["pid"]):
+                if cand.pid == me or cand.pid in pre_pids or cand.pid in targets:
+                    continue
+                try:
+                    if cand.environ().get("_ACA_RUNNER_TOKEN") == active_token:
+                        targets[cand.pid] = cand
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    continue
+        for victim in targets.values():
+            try:
+                victim.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                pass
