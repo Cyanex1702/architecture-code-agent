@@ -501,6 +501,7 @@ class AgentEngine:
                 budget=budget,
                 cancel=cancel,
                 record_command=verifier.record,
+                provider=request.settings.provider,
             )
 
             limits_summary = {

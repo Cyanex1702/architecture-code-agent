@@ -702,3 +702,110 @@ def test_text_tool_call_fallback_ignores_unknown_tools_and_skips_deepseek() -> N
     turn_deepseek = _parse_response(valid_json_resp, provider="deepseek", allowed_tools=allowed)
     assert turn_deepseek.calls == []
     assert turn_deepseek.content is not None
+
+
+def test_local_provider_argument_coercion_and_deepseek_strictness(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    from agent_app.models import Phase, ToolCall
+    from agent_app.plan import PlanStore
+    from agent_app.preprocess import preprocess
+    from agent_app.registry import ToolRegistry
+    from agent_app.workspace import Workspace
+
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+
+    def _sloppy_submit_args() -> dict:
+        plan = copy.deepcopy(_valid_plan_for_tiny())
+        plan["stack"] = "Python"
+        plan["extra_plan_note"] = "ignored"
+        del plan["files"][0]["requirement_ids"]
+        plan["files"][0]["lang"] = "markdown"
+        plan["requirements"][0]["status"] = "implemented"
+        plan["requirements"][1] = {
+            "id": "ASR-1",
+            "status": "deferred",
+            "rationale": "Deferred for MVP with >=10 chars explanation.",
+        }
+        del plan["decisions"][0]["alternative"]
+        del plan["todos"][0]["depends_on"]
+        plan["todos"][0]["status"] = "DONE"
+        plan["todos"][0]["evidence"] = ["bogus.py"]
+        return {"expected_revision": "0", "plan": json.dumps(plan)}
+
+    # 1. Works for ollama & custom, recording 'coerced' notes
+    for prov in ("ollama", "custom"):
+        ws = Workspace.create(tmp_path / f"ws_{prov}")
+        reg = ToolRegistry(
+            workspace=ws,
+            architecture=arch,
+            sources={"documentation": doc_text, "views": view_text},
+            plan=PlanStore(ws, arch),
+            runner=None,
+            budget=None,
+            cancel=threading.Event(),
+            record_command=lambda _r: None,
+            provider=prov,
+        )
+        res = reg.dispatch(
+            ToolCall("c1", "submit_plan", json.dumps(_sloppy_submit_args())),
+            Phase.PLAN,
+        )
+        assert res.ok, res.data
+        assert res.code == "OK"
+        coerced = res.data.get("coerced", [])
+        assert any("plan: parsed from string" in n for n in coerced)
+        assert any("stack" in n for n in coerced)
+        assert any("todos[0]" in n for n in coerced)
+
+    # 2. Exact same input fails with INVALID_ARGS on deepseek
+    ws_ds = Workspace.create(tmp_path / "ws_deepseek")
+    reg_ds = ToolRegistry(
+        workspace=ws_ds,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=PlanStore(ws_ds, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="deepseek",
+    )
+    res_ds = reg_ds.dispatch(
+        ToolCall("c2", "submit_plan", json.dumps(_sloppy_submit_args())),
+        Phase.PLAN,
+    )
+    assert not res_ds.ok
+    assert res_ds.code == "INVALID_ARGS"
+
+    # 3. Security & host invariants stay enforced on ollama after coercion
+    ws_sec = Workspace.create(tmp_path / "ws_sec")
+    reg_sec = ToolRegistry(
+        workspace=ws_sec,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=PlanStore(ws_sec, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="ollama",
+    )
+    bad_path_plan = copy.deepcopy(_valid_plan_for_tiny())
+    bad_path_plan["files"][0]["path"] = "../escape.md"
+    res_path = reg_sec.dispatch(
+        ToolCall("c3", "submit_plan", json.dumps({"plan": bad_path_plan})),
+        Phase.PLAN,
+    )
+    assert res_path.code == "PATH_DENIED"
+
+    missing_req_plan = copy.deepcopy(_valid_plan_for_tiny())
+    missing_req_plan["requirements"] = [missing_req_plan["requirements"][0]]
+    res_req = reg_sec.dispatch(
+        ToolCall("c4", "submit_plan", json.dumps({"plan": missing_req_plan})),
+        Phase.PLAN,
+    )
+    assert res_req.code == "PLAN_INVALID"

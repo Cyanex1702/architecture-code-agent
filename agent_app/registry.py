@@ -9,6 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .coerce import normalize_tool_args
 from .errors import AgentError, BudgetError, Cancelled, PolicyError, check_cancel
 from .feedback import format_schema_errors, summarize_schema_errors
 from .file_tools import MAX_TOOL_RESULT_BYTES, edit_file, list_dir, read_file, write_file
@@ -114,6 +115,8 @@ class ToolRegistry:
         budget: Any,
         cancel: Cancel,
         record_command: Callable[[Any], None],
+        *,
+        provider: str = "deepseek",
     ) -> None:
         self._workspace = workspace
         self._architecture = architecture
@@ -123,6 +126,7 @@ class ToolRegistry:
         self._budget = budget
         self._cancel = cancel
         self._record_command = record_command
+        self._provider = provider
         self._completion_candidate: Json | None = None
 
         raw_schemas = load_schema("tools")
@@ -146,7 +150,7 @@ class ToolRegistry:
     def reset_completion_candidate(self) -> None:
         self._completion_candidate = None
 
-    def _parse_and_validate(self, call: ToolCall, phase: Phase) -> Json:
+    def _parse_and_validate(self, call: ToolCall, phase: Phase) -> tuple[Json, list[str]]:
         if call.name not in self._schema_by_name:
             raise PolicyError("UNKNOWN_TOOL", f"Unknown tool name: {call.name!r}")
         if call.name not in _PHASE_ALLOWED_TOOLS.get(phase, frozenset()):
@@ -173,6 +177,8 @@ class ToolRegistry:
         if not isinstance(parsed, dict):
             raise PolicyError("INVALID_ARGS", "Tool arguments JSON must decode to an object.")
 
+        parsed, notes = normalize_tool_args(call.name, parsed, self._provider, self._plan.revision)
+
         validator = self._validators[call.name]
         errors = list(validator.iter_errors(parsed))
         if errors:
@@ -189,7 +195,7 @@ class ToolRegistry:
                 summarize_schema_errors(formatted, hint=hint),
                 details=details,
             )
-        return parsed
+        return parsed, notes
 
     def _dispatch_read_architecture(self, args: Json) -> ToolResult:
         section = args["section"]
@@ -333,6 +339,73 @@ class ToolRegistry:
             return ToolResult(False, "TEST_FAILED", payload)
         return ToolResult(True, "OK", payload)
 
+    def _execute_validated(self, name: str, args: Json, phase: Phase) -> ToolResult:
+        if name == "read_architecture":
+            return self._dispatch_read_architecture(args)
+        if name == "read_source":
+            return self._dispatch_read_source(args)
+        if name == "list_dir":
+            return list_dir(
+                self._workspace,
+                args["path"],
+                args["depth"],
+                args["offset"],
+                args["limit"],
+            )
+        if name == "read_file":
+            return read_file(
+                self._workspace,
+                args["path"],
+                args["start_line"],
+                args["max_lines"],
+            )
+        if name == "write_file":
+            return write_file(
+                self._workspace,
+                args["path"],
+                args["content"],
+                args["expected_sha256"],
+            )
+        if name == "edit_file":
+            return edit_file(
+                self._workspace,
+                args["path"],
+                args["old"],
+                args["new"],
+                args["expected_sha256"],
+            )
+        if name == "submit_plan":
+            stored = self._plan.replace(args["plan"], args["expected_revision"])
+            return ToolResult(True, "OK", {"revision": stored["revision"]})
+        if name == "update_todo":
+            updated = self._plan.update_todo(
+                args["todo_id"],
+                args["status"],
+                args["evidence"],
+                args["expected_revision"],
+            )
+            return ToolResult(True, "OK", updated)
+        if name == "run_command":
+            return self._dispatch_run_command(args)
+        if name == "finish_phase":
+            if args["phase"] != phase.value:
+                return ToolResult(
+                    False,
+                    "PHASE_DENIED",
+                    {"message": (f"finish_phase requested {args['phase']} during {phase.value}.")},
+                )
+            self._completion_candidate = {
+                "phase": args["phase"],
+                "summary": args["summary"],
+                "blockers": list(args["blockers"]),
+            }
+            return ToolResult(
+                True,
+                "OK",
+                {"recorded": True, "phase": args["phase"]},
+            )
+        return ToolResult(False, "UNKNOWN_TOOL", {"message": f"Unhandled tool: {name!r}"})
+
     def dispatch(self, call: ToolCall, phase: Phase) -> ToolResult:
         """Validate and execute a single tool call, returning structured ToolResult."""
         check_cancel(self._cancel)
@@ -340,77 +413,11 @@ class ToolRegistry:
             self._budget.charge_tool()
 
         try:
-            args = self._parse_and_validate(call, phase)
-            name = call.name
-            if name == "read_architecture":
-                return self._dispatch_read_architecture(args)
-            if name == "read_source":
-                return self._dispatch_read_source(args)
-            if name == "list_dir":
-                return list_dir(
-                    self._workspace,
-                    args["path"],
-                    args["depth"],
-                    args["offset"],
-                    args["limit"],
-                )
-            if name == "read_file":
-                return read_file(
-                    self._workspace,
-                    args["path"],
-                    args["start_line"],
-                    args["max_lines"],
-                )
-            if name == "write_file":
-                return write_file(
-                    self._workspace,
-                    args["path"],
-                    args["content"],
-                    args["expected_sha256"],
-                )
-            if name == "edit_file":
-                return edit_file(
-                    self._workspace,
-                    args["path"],
-                    args["old"],
-                    args["new"],
-                    args["expected_sha256"],
-                )
-            if name == "submit_plan":
-                stored = self._plan.replace(args["plan"], args["expected_revision"])
-                return ToolResult(True, "OK", {"revision": stored["revision"]})
-            if name == "update_todo":
-                updated = self._plan.update_todo(
-                    args["todo_id"],
-                    args["status"],
-                    args["evidence"],
-                    args["expected_revision"],
-                )
-                return ToolResult(True, "OK", updated)
-            if name == "run_command":
-                return self._dispatch_run_command(args)
-            if name == "finish_phase":
-                if args["phase"] != phase.value:
-                    return ToolResult(
-                        False,
-                        "PHASE_DENIED",
-                        {
-                            "message": (
-                                f"finish_phase requested {args['phase']} during {phase.value}."
-                            )
-                        },
-                    )
-                self._completion_candidate = {
-                    "phase": args["phase"],
-                    "summary": args["summary"],
-                    "blockers": list(args["blockers"]),
-                }
-                return ToolResult(
-                    True,
-                    "OK",
-                    {"recorded": True, "phase": args["phase"]},
-                )
-            return ToolResult(False, "UNKNOWN_TOOL", {"message": f"Unhandled tool: {name!r}"})
+            args, coercion_notes = self._parse_and_validate(call, phase)
+            result = self._execute_validated(call.name, args, phase)
+            if coercion_notes and result.ok:
+                result.data["coerced"] = coercion_notes
+            return result
         except (BudgetError, Cancelled):
             raise
         except AgentError as exc:
