@@ -1784,7 +1784,8 @@ def test_loop_cap_scale_refused_finish_streak_and_alternating_empty_turns(
     assert "finish_phase was refused 3 times" in r3.reason
 
     # 4. Alternating text-only and refused finish must still terminate via empty_streak
-    alt_turns = [
+    # DeepSeek stops at 2; Ollama stops at 4.
+    alt_turns_ds = [
         ModelTurn("I will plan now.", [], "stop", Usage(10, 5, 0)),
         ModelTurn(
             None,
@@ -1794,8 +1795,40 @@ def test_loop_cap_scale_refused_finish_streak_and_alternating_empty_turns(
         ),
         ModelTurn("Still thinking...", [], "stop", Usage(10, 5, 0)),
     ]
+    e4_ds = AgentEngine(
+        lambda *_a: _ScriptedClient(alt_turns_ds),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r4_ds = e4_ds.run(
+        RunRequest(doc_p, view_p, tmp_path / "alt_ds", Settings()),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r4_ds.status == RunStatus.FAILED
+    assert "2 consecutive turns with no tool calls" in r4_ds.reason
+
+    alt_turns_ol = [
+        ModelTurn("I will plan now.", [], "stop", Usage(10, 5, 0)),
+        ModelTurn(
+            None,
+            [_tc("rf_a", "finish_phase", {"phase": "PLAN", "summary": "alt a", "blockers": []})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn("Thinking 2...", [], "stop", Usage(10, 5, 0)),
+        ModelTurn(
+            None,
+            [_tc("rf_b", "finish_phase", {"phase": "PLAN", "summary": "alt b", "blockers": []})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn("Thinking 3...", [], "stop", Usage(10, 5, 0)),
+        ModelTurn("Thinking 4...", [], "stop", Usage(10, 5, 0)),
+    ]
     e4 = AgentEngine(
-        lambda *_a: _ScriptedClient(alt_turns),
+        lambda *_a: _ScriptedClient(alt_turns_ol),
         lambda _e: None,
         lambda _r: False,
         runner_factory=_ScriptedRunner,
@@ -1811,7 +1844,7 @@ def test_loop_cap_scale_refused_finish_streak_and_alternating_empty_turns(
         threading.Event(),
     )
     assert r4.status == RunStatus.FAILED
-    assert "2 consecutive turns with no tool calls" in r4.reason
+    assert "4 consecutive turns with no tool calls" in r4.reason
 
 
 def test_plan_accepted_text_turn_hints_finish_phase(
@@ -2204,3 +2237,156 @@ def test_prose_trailing_text_hint_quotes_leftover_snippet(
     req2_notes = [m["content"] for m in scripted.recorded_messages[1] if m["role"] == "user"]
     assert "extra text after it: 'That is my plan.'" in req2_notes[-1]
     assert "Send only the JSON." in req2_notes[-1]
+
+
+def test_local_empty_turn_limit_is_4_while_deepseek_stays_2(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    plan_payload = _valid_plan_for_tiny()
+
+    # 1. Ollama: 3 text-only turns followed by submit_plan + finish_phase + complete run -> SUCCESS
+    ol_ok_turns = [
+        ModelTurn("thinking 1", [], "stop", Usage(10, 5, 0)),
+        ModelTurn("thinking 2", [], "stop", Usage(10, 5, 0)),
+        ModelTurn("thinking 3", [], "stop", Usage(10, 5, 0)),
+        ModelTurn(
+            None,
+            [_tc("sp1", "submit_plan", {"expected_revision": 0, "plan": plan_payload})],
+            "tool_calls",
+            Usage(10, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("fp1", "finish_phase", {"phase": "PLAN", "summary": "ok", "blockers": []})],
+            "tool_calls",
+            Usage(10, 10, 0),
+        ),
+        *[
+            ModelTurn(
+                None,
+                [_tc(f"wf_{i}", "write_file", {"path": p, "content": c, "expected_sha256": None})],
+                "tool_calls",
+                Usage(20, 20, 0),
+            )
+            for i, (p, c) in enumerate(
+                [
+                    ("README.md", "# T\nRun: app.py\nTest: pytest\n"),
+                    ("Dockerfile", "FROM python:3.11-slim\n"),
+                    ("requirements.txt", "pytest\n"),
+                    ("app.py", "def add(a, b):\n    return a + b\n"),
+                    ("tests/test_app.py", "from app import add\nassert add(1, 2) == 3\n"),
+                    ("docs/traceability.csv", "ID,Files\nFR-1,app.py\nASR-1,app.py\n"),
+                    ("docs/architecture-decisions.md", "# Decisions\nClean.\n"),
+                ]
+            )
+        ],
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "ut1",
+                    "update_todo",
+                    {
+                        "todo_id": "TODO-1",
+                        "status": "done",
+                        "evidence": ["app.py"],
+                        "expected_revision": 1,
+                    },
+                ),
+                _tc(
+                    "ut2",
+                    "update_todo",
+                    {
+                        "todo_id": "TODO-2",
+                        "status": "done",
+                        "evidence": ["tests/test_app.py"],
+                        "expected_revision": 2,
+                    },
+                ),
+            ],
+            "tool_calls",
+            Usage(20, 20, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("fg1", "finish_phase", {"phase": "GENERATE", "summary": "ok", "blockers": []})],
+            "tool_calls",
+            Usage(10, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("vi", "run_command", {"recipe": "PY_INSTALL", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("vt", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(10, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("fv1", "finish_phase", {"phase": "VERIFY", "summary": "ok", "blockers": []})],
+            "tool_calls",
+            Usage(10, 10, 0),
+        ),
+    ]
+    e_ok = AgentEngine(
+        lambda *_a: _ScriptedClient(ol_ok_turns),
+        lambda _e: None,
+        lambda _r: True,
+        runner_factory=_ScriptedRunner,
+    )
+    r_ok = e_ok.run(
+        RunRequest(
+            doc_p,
+            view_p,
+            tmp_path / "ol_3_empty",
+            Settings(provider="ollama", model="qwen2.5-coder:14b"),
+            allow_execution=True,
+        ),
+        "ollama",
+        threading.Event(),
+    )
+    assert r_ok.status == RunStatus.SUCCESS, r_ok.reason
+
+    # 2. Ollama: 4 text-only turns -> stops with NO_PROGRESS mentioning 4
+    ol_4_turns = [ModelTurn(f"text {i}", [], "stop", Usage(5, 5, 0)) for i in range(4)]
+    e_ol4 = AgentEngine(
+        lambda *_a: _ScriptedClient(ol_4_turns),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r_ol4 = e_ol4.run(
+        RunRequest(
+            doc_p,
+            view_p,
+            tmp_path / "ol_4_empty",
+            Settings(provider="ollama", model="qwen2.5-coder:14b"),
+        ),
+        "ollama",
+        threading.Event(),
+    )
+    assert r_ol4.status == RunStatus.FAILED
+    assert "NO_PROGRESS" in r_ol4.reason
+    assert "4" in r_ol4.reason
+
+    # 3. DeepSeek: 2 text-only turns -> still stops with NO_PROGRESS mentioning 2
+    ds_2_turns = [ModelTurn(f"text {i}", [], "stop", Usage(5, 5, 0)) for i in range(2)]
+    e_ds2 = AgentEngine(
+        lambda *_a: _ScriptedClient(ds_2_turns),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r_ds2 = e_ds2.run(
+        RunRequest(doc_p, view_p, tmp_path / "ds_2_empty", Settings()),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r_ds2.status == RunStatus.FAILED
+    assert "NO_PROGRESS" in r_ds2.reason
+    assert "2 consecutive turns" in r_ds2.reason

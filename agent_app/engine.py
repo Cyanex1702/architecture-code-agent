@@ -49,6 +49,7 @@ PHASE_LOOP_CAPS: dict[Phase, int] = {
     Phase.VERIFY: 20,
 }
 MAX_EMPTY_STREAK = 2
+MAX_EMPTY_STREAK_LOCAL = 4
 MAX_NO_PROGRESS_SIG = 3
 MAX_COMPACTIONS_NO_PROGRESS = 2
 MAX_REPAIR_CYCLES = 3
@@ -223,6 +224,9 @@ class AgentEngine:
         registry.reset_completion_candidate()
         tools = registry.schemas(phase)
         max_iters = effective_loop_caps(budget._settings)[phase]
+        max_empty_streak = (
+            MAX_EMPTY_STREAK if budget._settings.provider == "deepseek" else MAX_EMPTY_STREAK_LOCAL
+        )
 
         empty_streak = 0
         rejected_finish_streak = 0
@@ -315,11 +319,11 @@ class AgentEngine:
                 no_tool_turns += 1
                 empty_streak += 1
                 context.append_turn(turn, [])
-                if empty_streak >= MAX_EMPTY_STREAK:
+                if empty_streak >= max_empty_streak:
                     raise AgentError(
                         "NO_PROGRESS",
                         f"Model returned {empty_streak} consecutive turns with no tool "
-                        f"calls in {phase.value}.",
+                        f"calls in {phase.value} (limit {max_empty_streak}).",
                     )
                 missing = self._check_phase_gate(phase)
                 if budget._settings.provider != "deepseek":
