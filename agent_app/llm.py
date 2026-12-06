@@ -47,6 +47,8 @@ class ModelClient(Protocol):
         tools: list[Json],
         max_tokens: int,
         cancel: Cancel,
+        *,
+        plan_revision: int = 0,
     ) -> ModelTurn: ...
 
 
@@ -116,10 +118,108 @@ def _extract_usage(raw_usage: Any) -> Usage | None:
     )
 
 
-def _extract_text_tool_calls(content: str, allowed_tools: set[str]) -> list[ToolCall]:
-    """Extract JSON tool-call objects emitted inside assistant message text."""
+MAX_TEXT_EXTRACTED_CALLS = 4
+_TAG_OR_FENCE_TOKENS = (
+    "<tool_call>",
+    "</tool_call>",
+    "<|python_tag|>",
+    "```json",
+    "```python",
+    "```",
+)
+
+
+def _is_tag_or_fence_only(text: str) -> bool:
+    cleaned = text
+    for tok in _TAG_OR_FENCE_TOKENS:
+        cleaned = cleaned.replace(tok, " ")
+    cleaned = cleaned.replace(";", " ").replace(",", " ")
+    return not cleaned.strip()
+
+
+def _coerce_dict_args_str(raw_args: Any) -> str | None:
+    if isinstance(raw_args, dict):
+        return json.dumps(raw_args, ensure_ascii=False)
+    if isinstance(raw_args, str):
+        try:
+            parsed_args = json.loads(raw_args)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed_args, dict):
+            return None
+        return raw_args
+    return None
+
+
+def _single_dict_to_call(
+    item: Any,
+    allowed_tools: set[str],
+    plan_revision: int,
+) -> ToolCall | None:
+    if not isinstance(item, dict):
+        return None
+    fn = item.get("function")
+    target = fn if isinstance(fn, dict) else item
+    name = target.get("name")
+    if isinstance(name, str) and ("arguments" in target or "parameters" in target):
+        if name not in allowed_tools:
+            return None
+        raw_args = target["arguments"] if "arguments" in target else target["parameters"]
+        args_str = _coerce_dict_args_str(raw_args)
+        if args_str is None:
+            return None
+        return ToolCall(
+            id=f"text-call-{uuid.uuid4().hex[:12]}",
+            name=name,
+            arguments=args_str,
+        )
+
+    if (
+        "submit_plan" in allowed_tools
+        and "name" not in item
+        and {"project_name", "files", "todos"}.issubset(item.keys())
+    ):
+        wrapped = json.dumps(
+            {"expected_revision": plan_revision, "plan": item},
+            ensure_ascii=False,
+        )
+        return ToolCall(
+            id=f"text-call-{uuid.uuid4().hex[:12]}",
+            name="submit_plan",
+            arguments=wrapped,
+        )
+    return None
+
+
+def _extract_calls_from_obj(
+    obj: Any,
+    allowed_tools: set[str],
+    plan_revision: int,
+) -> list[ToolCall]:
+    out: list[ToolCall] = []
+    if isinstance(obj, dict) and isinstance(obj.get("tool_calls"), list):
+        candidates: list[Any] = obj["tool_calls"]
+    elif isinstance(obj, list):
+        candidates = obj
+    else:
+        candidates = [obj]
+
+    for item in candidates:
+        call = _single_dict_to_call(item, allowed_tools, plan_revision)
+        if call is not None:
+            out.append(call)
+    return out
+
+
+def _extract_text_tool_calls(
+    content: str,
+    allowed_tools: set[str],
+    *,
+    plan_revision: int = 0,
+) -> tuple[list[ToolCall], bool]:
+    """Extract JSON tool-call objects from assistant text, refusing prose-wrapped calls."""
     decoder = json.JSONDecoder()
-    calls: list[ToolCall] = []
+    spans: list[tuple[int, int, list[ToolCall]]] = []
     pos = 0
     length = len(content)
     while pos < length:
@@ -141,36 +241,28 @@ def _extract_text_tool_calls(content: str, allowed_tools: set[str]) -> list[Tool
             continue
 
         pos = end
-        candidates = obj if isinstance(obj, list) else [obj]
-        for item in candidates:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or name not in allowed_tools:
-                continue
-            if "arguments" not in item:
-                continue
-            raw_args = item["arguments"]
-            if isinstance(raw_args, dict):
-                args_str = json.dumps(raw_args, ensure_ascii=False)
-            elif isinstance(raw_args, str):
-                try:
-                    parsed_args = json.loads(raw_args)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(parsed_args, dict):
-                    continue
-                args_str = raw_args
-            else:
-                continue
-            calls.append(
-                ToolCall(
-                    id=f"text-call-{uuid.uuid4().hex[:12]}",
-                    name=name,
-                    arguments=args_str,
-                )
-            )
-    return calls
+        extracted = _extract_calls_from_obj(obj, allowed_tools, plan_revision)
+        if extracted:
+            spans.append((idx, end, extracted))
+
+    if not spans:
+        return [], False
+
+    last_end = spans[-1][1]
+    if not _is_tag_or_fence_only(content[last_end:]):
+        return [], True
+
+    # If multiple JSON blocks have prose between them, keep only trailing contiguous block(s)
+    collected: list[ToolCall] = []
+    prev_end: int | None = None
+    for start, end, chunk_calls in spans:
+        if prev_end is not None and not _is_tag_or_fence_only(content[prev_end:start]):
+            collected = list(chunk_calls)
+        else:
+            collected.extend(chunk_calls)
+        prev_end = end
+
+    return collected[:MAX_TEXT_EXTRACTED_CALLS], False
 
 
 def _parse_response(
@@ -178,6 +270,7 @@ def _parse_response(
     *,
     provider: str = "deepseek",
     allowed_tools: set[str] | None = None,
+    plan_revision: int = 0,
 ) -> ModelTurn:
     choices = getattr(response, "choices", None)
     if not choices:
@@ -224,6 +317,7 @@ def _parse_response(
             retryable=False,
         )
 
+    had_prose = False
     if (
         provider != "deepseek"
         and not calls
@@ -231,7 +325,11 @@ def _parse_response(
         and isinstance(content, str)
         and content.strip()
     ):
-        extracted = _extract_text_tool_calls(content, allowed_tools)
+        extracted, had_prose = _extract_text_tool_calls(
+            content,
+            allowed_tools,
+            plan_revision=plan_revision,
+        )
         if extracted:
             calls = extracted
             content = None
@@ -244,6 +342,7 @@ def _parse_response(
         finish_reason=finish_reason,
         usage=usage,
         reasoning_content=None,
+        had_prose_tool_call=had_prose,
     )
 
 
@@ -395,6 +494,8 @@ class DeepSeekClient:
         tools: list[Json],
         max_tokens: int,
         cancel: Cancel,
+        *,
+        plan_revision: int = 0,
     ) -> ModelTurn:
         check_cancel(cancel)
         input_est = self._budget.estimate_tokens(messages, tools)
@@ -486,6 +587,7 @@ class DeepSeekClient:
                 response,
                 provider=self._settings.provider,
                 allowed_tools=allowed_tools or None,
+                plan_revision=plan_revision,
             )
             self._budget.settle(reservation, turn.usage, charge_estimate=True)
             return turn

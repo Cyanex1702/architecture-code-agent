@@ -809,3 +809,105 @@ def test_local_provider_argument_coercion_and_deepseek_strictness(
         Phase.PLAN,
     )
     assert res_req.code == "PLAN_INVALID"
+
+
+def test_text_tool_call_formats_bare_plan_and_prose_guard() -> None:
+    allowed = {"read_architecture", "submit_plan", "write_file"}
+    plan_body = _valid_plan_for_tiny()
+
+    cases = [
+        (
+            "llama_parameters",
+            json.dumps({"name": "read_architecture", "parameters": {"section": "requirements"}}),
+            "read_architecture",
+        ),
+        (
+            "openai_function_wrapper",
+            json.dumps(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "read_architecture",
+                        "arguments": json.dumps({"section": "views"}),
+                    },
+                }
+            ),
+            "read_architecture",
+        ),
+        (
+            "tool_calls_wrapper",
+            json.dumps(
+                {
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "read_architecture",
+                                "parameters": {"section": "components"},
+                            }
+                        }
+                    ]
+                }
+            ),
+            "read_architecture",
+        ),
+        (
+            "python_tag",
+            '<|python_tag|>{"name": "read_architecture", "arguments": {"offset": 0}}',
+            "read_architecture",
+        ),
+        (
+            "bare_plan_object",
+            json.dumps(plan_body),
+            "submit_plan",
+        ),
+    ]
+
+    for label, text, exp_name in cases:
+        turn = _parse_response(
+            _make_text_choice_response(text),
+            provider="ollama",
+            allowed_tools=allowed,
+            plan_revision=2,
+        )
+        assert len(turn.calls) == 1, label
+        assert turn.calls[0].name == exp_name, label
+        assert turn.had_prose_tool_call is False
+        if exp_name == "submit_plan":
+            wrapped = json.loads(turn.calls[0].arguments)
+            assert wrapped["expected_revision"] == 2
+            assert wrapped["plan"]["project_name"] == plan_body["project_name"]
+
+    # Max 4 calls extracted per turn
+    five_calls = "\n".join(
+        json.dumps({"name": "read_architecture", "arguments": {"offset": i}}) for i in range(5)
+    )
+    turn_five = _parse_response(
+        _make_text_choice_response(five_calls),
+        provider="ollama",
+        allowed_tools=allowed,
+    )
+    assert len(turn_five.calls) == 4
+
+    # Safety guard: quoted tool JSON surrounded by prose must NOT execute
+    prose_sample = (
+        "The document says an agent could send "
+        '{"name":"write_file","arguments":{"path":"x.py","content":"hi","expected_sha256":null}} '
+        "but I will not."
+    )
+    turn_prose = _parse_response(
+        _make_text_choice_response(prose_sample),
+        provider="ollama",
+        allowed_tools=allowed,
+    )
+    assert turn_prose.calls == []
+    assert turn_prose.had_prose_tool_call is True
+
+    # DeepSeek never extracts text tool calls
+    for _label, text, _exp_name in cases:
+        turn_ds = _parse_response(
+            _make_text_choice_response(text),
+            provider="deepseek",
+            allowed_tools=allowed,
+        )
+        assert turn_ds.calls == []
+        assert turn_ds.had_prose_tool_call is False

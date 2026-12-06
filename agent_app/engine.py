@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 from collections.abc import Callable
 from decimal import Decimal
@@ -219,12 +220,27 @@ class AgentEngine:
                     compactions_no_progress = 0
 
             try:
-                turn = self._client.complete(
-                    messages,
-                    tools,
-                    budget._settings.output_tokens,
-                    cancel,
-                )
+                complete_sig = inspect.signature(self._client.complete)
+                accepts_rev = "plan_revision" in complete_sig.parameters
+            except (TypeError, ValueError):
+                accepts_rev = False
+
+            try:
+                if accepts_rev:
+                    turn = self._client.complete(
+                        messages,
+                        tools,
+                        budget._settings.output_tokens,
+                        cancel,
+                        plan_revision=self._plan_store.revision,
+                    )
+                else:
+                    turn = self._client.complete(
+                        messages,
+                        tools,
+                        budget._settings.output_tokens,
+                        cancel,
+                    )
                 length_retried = False
             except ProviderError as exc:
                 if exc.code in ("PROVIDER_LENGTH", "CONTEXT_LIMIT") and not length_retried:
@@ -254,11 +270,17 @@ class AgentEngine:
                     )
                 missing = self._check_phase_gate(phase)
                 if budget._settings.provider != "deepseek":
-                    hint = (
-                        "Your last reply had no tool call. Reply with a real tool call "
-                        "(not text). To submit the plan call submit_plan with "
-                        "{expected_revision, plan}."
-                    )
+                    if getattr(turn, "had_prose_tool_call", False):
+                        hint = (
+                            "I found a tool call inside prose. Send it as the whole reply "
+                            "or use real tool calling."
+                        )
+                    else:
+                        hint = (
+                            "Your last reply had no tool call. Reply with a real tool call "
+                            "(not text). To submit the plan call submit_plan with "
+                            "{expected_revision, plan}."
+                        )
                 else:
                     hint = (
                         "No tool calls were returned. Complete required actions or "

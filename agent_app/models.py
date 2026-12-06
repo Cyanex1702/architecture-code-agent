@@ -115,6 +115,7 @@ class ModelTurn:
     finish_reason: str
     usage: Usage | None
     reasoning_content: str | None = None
+    had_prose_tool_call: bool = False
 
 
 @dataclass(slots=True)
