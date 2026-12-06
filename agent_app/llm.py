@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import random
 import threading
 import urllib.parse
+import uuid
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -114,7 +116,69 @@ def _extract_usage(raw_usage: Any) -> Usage | None:
     )
 
 
-def _parse_response(response: Any) -> ModelTurn:
+def _extract_text_tool_calls(content: str, allowed_tools: set[str]) -> list[ToolCall]:
+    """Extract JSON tool-call objects emitted inside assistant message text."""
+    decoder = json.JSONDecoder()
+    calls: list[ToolCall] = []
+    pos = 0
+    length = len(content)
+    while pos < length:
+        brace = content.find("{", pos)
+        bracket = content.find("[", pos)
+        if brace == -1 and bracket == -1:
+            break
+        if brace == -1:
+            idx = bracket
+        elif bracket == -1:
+            idx = brace
+        else:
+            idx = min(brace, bracket)
+
+        try:
+            obj, end = decoder.raw_decode(content, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+
+        pos = end
+        candidates = obj if isinstance(obj, list) else [obj]
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or name not in allowed_tools:
+                continue
+            if "arguments" not in item:
+                continue
+            raw_args = item["arguments"]
+            if isinstance(raw_args, dict):
+                args_str = json.dumps(raw_args, ensure_ascii=False)
+            elif isinstance(raw_args, str):
+                try:
+                    parsed_args = json.loads(raw_args)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(parsed_args, dict):
+                    continue
+                args_str = raw_args
+            else:
+                continue
+            calls.append(
+                ToolCall(
+                    id=f"text-call-{uuid.uuid4().hex[:12]}",
+                    name=name,
+                    arguments=args_str,
+                )
+            )
+    return calls
+
+
+def _parse_response(
+    response: Any,
+    *,
+    provider: str = "deepseek",
+    allowed_tools: set[str] | None = None,
+) -> ModelTurn:
     choices = getattr(response, "choices", None)
     if not choices:
         raise ProviderError("PROVIDER_PROTOCOL", "Model response contained no choices.")
@@ -159,6 +223,18 @@ def _parse_response(response: Any) -> ModelTurn:
             "finish_reason='tool_calls' returned with empty tool_calls list.",
             retryable=False,
         )
+
+    if (
+        provider != "deepseek"
+        and not calls
+        and allowed_tools
+        and isinstance(content, str)
+        and content.strip()
+    ):
+        extracted = _extract_text_tool_calls(content, allowed_tools)
+        if extracted:
+            calls = extracted
+            content = None
 
     usage = _extract_usage(getattr(response, "usage", None))
     # Never expose or log reasoning_content in non-thinking mode
@@ -399,7 +475,18 @@ class DeepSeekClient:
                     f"Unexpected provider client error: {type(exc).__name__}",
                 ) from exc
 
-            turn = _parse_response(response)
+            allowed_tools = {
+                str(t["function"]["name"])
+                for t in tools
+                if isinstance(t, dict)
+                and isinstance(t.get("function"), dict)
+                and t["function"].get("name")
+            }
+            turn = _parse_response(
+                response,
+                provider=self._settings.provider,
+                allowed_tools=allowed_tools or None,
+            )
             self._budget.settle(reservation, turn.usage, charge_estimate=True)
             return turn
 

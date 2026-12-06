@@ -29,7 +29,7 @@ from agent_app.config import (
     validate_settings,
 )
 from agent_app.errors import InputError, ProviderError
-from agent_app.llm import DeepSeekClient
+from agent_app.llm import DeepSeekClient, _parse_response
 from agent_app.models import OLLAMA_BASE_URL, OPENROUTER_BASE_URL, Settings
 from tests.test_plan import _valid_plan_for_tiny
 
@@ -650,3 +650,55 @@ def test_cli_simulated_server_via_base_url_records_report_headers_and_redacts_ke
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _make_text_choice_response(content: str) -> SimpleNamespace:
+    msg = SimpleNamespace(content=content, tool_calls=None)
+    choice = SimpleNamespace(finish_reason="stop", message=msg)
+    return SimpleNamespace(
+        choices=[choice],
+        usage=SimpleNamespace(prompt_tokens=20, completion_tokens=10, prompt_tokens_details=None),
+    )
+
+
+def test_ollama_extracts_text_embedded_tool_calls() -> None:
+    allowed = {"read_architecture", "finish_phase"}
+    payloads = [
+        '{"name": "read_architecture", "arguments": {"section": "requirements"}}',
+        (
+            "<tool_call>\n"
+            '{"name": "read_architecture", "arguments": {"section": "views"}}\n'
+            "</tool_call>"
+        ),
+        '```json\n{"name": "read_architecture", "arguments": {"offset": 0, "limit": 5}}\n```',
+    ]
+    seen_ids: set[str] = set()
+    for text in payloads:
+        turn = _parse_response(
+            _make_text_choice_response(text),
+            provider="ollama",
+            allowed_tools=allowed,
+        )
+        assert len(turn.calls) == 1
+        assert turn.calls[0].name == "read_architecture"
+        assert turn.content is None
+        assert turn.calls[0].id
+        assert turn.calls[0].id not in seen_ids
+        seen_ids.add(turn.calls[0].id)
+
+
+def test_text_tool_call_fallback_ignores_unknown_tools_and_skips_deepseek() -> None:
+    allowed = {"read_architecture"}
+    unknown_resp = _make_text_choice_response(
+        '{"name": "rm_rf_everything", "arguments": {"path": "/"}}'
+    )
+    turn_unknown = _parse_response(unknown_resp, provider="ollama", allowed_tools=allowed)
+    assert turn_unknown.calls == []
+    assert "rm_rf_everything" in (turn_unknown.content or "")
+
+    valid_json_resp = _make_text_choice_response(
+        '{"name": "read_architecture", "arguments": {"section": "requirements"}}'
+    )
+    turn_deepseek = _parse_response(valid_json_resp, provider="deepseek", allowed_tools=allowed)
+    assert turn_deepseek.calls == []
+    assert turn_deepseek.content is not None
