@@ -143,7 +143,7 @@ CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3
 If your local PC has 8 GB VRAM or less (where `7B` models struggle with multi-step JSON tool schemas), open [notebooks/colab_t4_test.ipynb](notebooks/colab_t4_test.ipynb) in Google Colab:
 
 1. In Colab, choose **Runtime → Change runtime type → T4 GPU**.
-2. Click **Runtime → Run all** and upload the lightweight source zip (`ArchitectureCodeAgent-colab-src.zip`) when prompted in Cell 3 (or set `REPO_URL`).
+2. Click **Runtime → Run all** and upload the lightweight source zip (`ArchitectureCodeAgent-colab-src.zip`) when prompted in Cell 2 (or set `REPO_URL`).
 3. The notebook installs Ollama (`OLLAMA_CONTEXT_LENGTH=16384`), pulls `qwen2.5-coder:14b` onto the T4's 16 GB VRAM, runs `examples/tiny` (or `space_fractions`), prints `RUN_REPORT.md`, and downloads the generated `run-*.zip` bundle. Like all non-DeepSeek runs, this is strictly testing mode (`official_submission_run: false`).
 
 ---

@@ -490,3 +490,45 @@ def test_failed_http_calls_charge_zero_tokens_and_hung_server_cancels_fast() -> 
             except OSError:
                 pass
         srv.close()
+
+
+def test_probe_handles_length_finish_and_local_max_tokens() -> None:
+    seen_kwargs: list[dict] = []
+
+    class LengthProbeClient:
+        def __init__(self, _k: str) -> None:
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **kw):
+            seen_kwargs.append(kw)
+            return _make_completion(
+                content="",
+                finish_reason="length",
+                prompt_tokens=12,
+                completion_tokens=256,
+            )
+
+    usage_ol = probe(
+        "ollama",
+        "qwen3:14b",
+        threading.Event(),
+        provider="ollama",
+        base_url="http://localhost:11434/v1",
+        client_factory=LengthProbeClient,
+    )
+    assert usage_ol.input_tokens == 12
+    assert usage_ol.output_tokens == 256
+    assert seen_kwargs[0]["max_tokens"] == 256
+    assert "extra_body" not in seen_kwargs[0]
+
+    seen_kwargs.clear()
+    usage_ds = probe(
+        "sk-12345678",
+        "deepseek-v4-pro",
+        threading.Event(),
+        provider="deepseek",
+        client_factory=LengthProbeClient,
+    )
+    assert usage_ds.input_tokens == 12
+    assert seen_kwargs[0]["max_tokens"] == 16
+    assert seen_kwargs[0]["extra_body"] == {"thinking": {"type": "disabled"}}

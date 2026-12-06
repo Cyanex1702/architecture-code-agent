@@ -669,7 +669,7 @@ def probe(
     probe_kwargs: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply with OK."}],
-        "max_tokens": 16,
+        "max_tokens": 16 if provider == "deepseek" else 256,
         "stream": False,
     }
     if provider == "deepseek":
@@ -697,7 +697,13 @@ def probe(
                 ) from exc
             raise ProviderError("PROVIDER_UNAVAILABLE", "Probe connection failed.") from exc
 
-        turn = _parse_response(response)
-        return turn.usage or Usage(input_tokens=0, output_tokens=0, cached_input_tokens=None)
+        try:
+            turn = _parse_response(response)
+            return turn.usage or Usage(input_tokens=0, output_tokens=0, cached_input_tokens=None)
+        except ProviderError as exc:
+            if exc.code == "PROVIDER_LENGTH" and getattr(response, "choices", None):
+                usage = _extract_usage(getattr(response, "usage", None))
+                return usage or Usage(input_tokens=0, output_tokens=0, cached_input_tokens=None)
+            raise
     finally:
         _close_probe()
