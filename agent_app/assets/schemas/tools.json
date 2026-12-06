@@ -629,7 +629,7 @@
     "type": "function",
     "function": {
       "name": "finish_phase",
-      "description": "Propose phase completion, only call in batch; host checks evidence.",
+      "description": "Declare this phase finished. Call it alone, in its own response, and only after the host has accepted your work (for PLAN: submit_plan returned ok:true). The host checks and may refuse.",
       "parameters": {
         "type": "object",
         "properties": {

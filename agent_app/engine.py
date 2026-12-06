@@ -259,22 +259,62 @@ class AgentEngine:
 
             has_finish = any(c.name == "finish_phase" for c in turn.calls)
             results: list[ToolResult] = []
+            accepted_candidate: Json | None = None
             for call in turn.calls:
                 check_cancel(cancel)
                 if call.name == "finish_phase" and has_finish and len(turn.calls) > 1:
-                    results.append(
-                        ToolResult(
-                            False,
-                            "INVALID_BATCH",
-                            {
-                                "message": (
-                                    "finish_phase must be the only tool call in its response."
-                                )
-                            },
-                        )
+                    res = ToolResult(
+                        False,
+                        "INVALID_BATCH",
+                        {"message": ("finish_phase must be the only tool call in its response.")},
+                    )
+                    results.append(res)
+                    self._emit_event(
+                        "tool_result",
+                        phase,
+                        f"{call.name} -> {res.code}",
+                        {"tool": call.name, "ok": res.ok, "code": res.code},
                     )
                     continue
                 res = registry.dispatch(call, phase)
+                if len(turn.calls) == 1 and call.name == "finish_phase" and res.ok:
+                    gate_issues = self._check_phase_gate(phase)
+                    if gate_issues:
+                        registry.reset_completion_candidate()
+                        if (
+                            phase == Phase.PLAN
+                            and (self._plan_store.get() or {}).get("plan") is None
+                        ):
+                            next_step = (
+                                f"No approved plan exists. Call submit_plan with "
+                                f"expected_revision={self._plan_store.revision} and a complete "
+                                "plan. Do not call finish_phase until submit_plan returns ok:true."
+                            )
+                        elif phase == Phase.GENERATE:
+                            next_step = (
+                                "Create or update all missing planned files before calling "
+                                "finish_phase."
+                            )
+                        elif phase == Phase.VERIFY:
+                            next_step = (
+                                "Run required verification commands and complete pending todos "
+                                "before calling finish_phase."
+                            )
+                        else:
+                            next_step = (
+                                "Resolve all listed gate issues before calling finish_phase."
+                            )
+                        res = ToolResult(
+                            False,
+                            "FINISH_REJECTED",
+                            {
+                                "message": f"finish_phase refused: {'; '.join(gate_issues[:6])}",
+                                "next_step": next_step,
+                                "issues": gate_issues[:6],
+                            },
+                        )
+                    else:
+                        accepted_candidate = registry.completion_candidate()
                 results.append(res)
                 self._emit_event(
                     "tool_result",
@@ -308,17 +348,8 @@ class AgentEngine:
                 last_plan_rev = cur_rev
                 compactions_no_progress = 0
 
-            candidate = registry.completion_candidate()
-            if (
-                candidate is not None
-                and len(turn.calls) == 1
-                and turn.calls[0].name == "finish_phase"
-            ):
-                gate_issues = self._check_phase_gate(phase)
-                if not gate_issues:
-                    return candidate
-                registry.reset_completion_candidate()
-                context.inject_user_note(f"finish_phase rejected by host gate: {gate_issues[:6]}")
+            if accepted_candidate is not None:
+                return accepted_candidate
 
             call_sigs = tuple(
                 (c.name, sha256_bytes(c.arguments.encode("utf-8")), r.code)

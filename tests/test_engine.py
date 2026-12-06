@@ -7,7 +7,15 @@ import threading
 from pathlib import Path
 
 from agent_app.engine import AgentEngine
-from agent_app.models import ModelTurn, RunRequest, RunStatus, Settings, ToolCall, Usage
+from agent_app.models import (
+    ModelTurn,
+    RunEvent,
+    RunRequest,
+    RunStatus,
+    Settings,
+    ToolCall,
+    Usage,
+)
 from agent_app.runner import CommandResult, CommandRunner, Recipe
 from tests.test_plan import _valid_plan_for_tiny
 
@@ -1307,3 +1315,237 @@ def test_engine_real_http_and_real_runner_multi_turn_plan_and_verify_gate(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_finish_phase_refused_without_plan_and_in_generate_verify(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    seen_requests: list[list[dict]] = []
+    plan = _valid_plan_for_tiny()
+
+    # 1. Refused finish_phase in PLAN -> recorded as FINISH_REJECTED before next turn
+    # 2. Succeeds in PLAN, refuses in GENERATE (missing files), writes files, succeeds GENERATE
+    # 3. Refuses in VERIFY (no test run), runs PY_TEST, finishes VERIFY
+    turns = [
+        ModelTurn(
+            None,
+            [_tc("fp1", "finish_phase", {"phase": "PLAN", "summary": "premature", "blockers": []})],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("sp1", "submit_plan", {"expected_revision": 0, "plan": plan})],
+            "tool_calls",
+            Usage(30, 20, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("fp2", "finish_phase", {"phase": "PLAN", "summary": "plan ok", "blockers": []})],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        # GENERATE: premature finish before creating any planned files
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "fg1",
+                    "finish_phase",
+                    {"phase": "GENERATE", "summary": "empty", "blockers": []},
+                )
+            ],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        # Write all planned files and mark todos done
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "wf1",
+                    "write_file",
+                    {
+                        "path": "README.md",
+                        "content": "# Tiny\nHow to run and test this service.\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "wf2",
+                    "write_file",
+                    {
+                        "path": "Dockerfile",
+                        "content": "FROM python:3.11\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "wf3",
+                    "write_file",
+                    {"path": "requirements.txt", "content": "pytest\n", "expected_sha256": None},
+                ),
+                _tc(
+                    "wf4",
+                    "write_file",
+                    {
+                        "path": "docs/traceability.csv",
+                        "content": "id\nFR-1\nASR-1\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "wf5",
+                    "write_file",
+                    {
+                        "path": "docs/architecture-decisions.md",
+                        "content": "# Decisions\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "wf6",
+                    "write_file",
+                    {
+                        "path": "app.py",
+                        "content": "def add(a, b):\n    return a + b\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "wf7",
+                    "write_file",
+                    {
+                        "path": "tests/test_app.py",
+                        "content": "def test_x():\n    val = 1 + 1\n    assert val == 2\n",
+                        "expected_sha256": None,
+                    },
+                ),
+                _tc(
+                    "ut1",
+                    "update_todo",
+                    {
+                        "todo_id": "TODO-1",
+                        "status": "done",
+                        "evidence": ["app.py"],
+                        "expected_revision": 1,
+                    },
+                ),
+                _tc(
+                    "ut2",
+                    "update_todo",
+                    {
+                        "todo_id": "TODO-2",
+                        "status": "done",
+                        "evidence": ["tests/test_app.py"],
+                        "expected_revision": 2,
+                    },
+                ),
+            ],
+            "tool_calls",
+            Usage(50, 30, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "fg2",
+                    "finish_phase",
+                    {"phase": "GENERATE", "summary": "generated", "blockers": []},
+                )
+            ],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        # VERIFY: premature finish without test run
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "fv1",
+                    "finish_phase",
+                    {"phase": "VERIFY", "summary": "no tests", "blockers": []},
+                )
+            ],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rc0", "run_command", {"recipe": "PY_INSTALL", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [_tc("rc1", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    "fv2",
+                    "finish_phase",
+                    {"phase": "VERIFY", "summary": "verified", "blockers": []},
+                )
+            ],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+    ]
+
+    class _CapturingClient:
+        def __init__(self) -> None:
+            self._idx = 0
+
+        def complete(self, messages, tools, max_tokens, cancel):
+            seen_requests.append(messages)
+            t = turns[self._idx]
+            self._idx += 1
+            return t
+
+    events: list[RunEvent] = []
+    engine = AgentEngine(
+        lambda *_a: _CapturingClient(),
+        events.append,
+        lambda _r: True,
+        runner_factory=_ScriptedRunner,
+    )
+    res = engine.run(
+        RunRequest(doc_p, view_p, tmp_path, Settings(), allow_execution=True),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert res.status == RunStatus.SUCCESS, res.reason
+
+    # Verify the tool messages seen on turns immediately after each refused finish_phase
+    plan_tool_msg = json.loads(seen_requests[1][-1]["content"])
+    assert plan_tool_msg["ok"] is False
+    assert plan_tool_msg["code"] == "FINISH_REJECTED"
+    assert "submit_plan" in plan_tool_msg["data"]["next_step"]
+
+    gen_tool_msg = json.loads(seen_requests[4][-1]["content"])
+    assert gen_tool_msg["ok"] is False
+    assert gen_tool_msg["code"] == "FINISH_REJECTED"
+
+    verify_tool_msg = json.loads(seen_requests[7][-1]["content"])
+    assert verify_tool_msg["ok"] is False
+    assert verify_tool_msg["code"] == "FINISH_REJECTED"
+
+    # Also verify no finish_phase -> OK for refused calls in events
+    finish_ev_codes = [
+        ev.data.get("code")
+        for ev in events
+        if ev.kind == "tool_result" and ev.data.get("tool") == "finish_phase"
+    ]
+    assert finish_ev_codes == [
+        "FINISH_REJECTED",
+        "OK",
+        "FINISH_REJECTED",
+        "OK",
+        "FINISH_REJECTED",
+        "OK",
+    ]
