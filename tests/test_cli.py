@@ -6,13 +6,14 @@ import json
 import signal
 import subprocess
 import sys
+import threading
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from agent_app.cli import cli_approve, main, parse_args
-from agent_app.models import ApprovalRequest, RunResult, RunStatus, Usage
+from agent_app.models import ApprovalRequest, RunRequest, RunResult, RunStatus, Usage
 
 
 def test_cli_help_and_invalid_args() -> None:
@@ -160,3 +161,79 @@ def test_dunder_main_dispatches_cli_and_gui(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(sys, "argv", ["agent_app"])
     monkeypatch.setattr(gui, "launch", lambda: 0)
     assert dunder_main.main() == 0
+
+
+def test_cli_loop_cap_scale_flag_and_env_validation(
+    tmp_path: Path,
+    tiny_fixture_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    seen_scales: list[float] = []
+
+    class FakeEngine:
+        def run(self, req: RunRequest, _key: str, _cancel: threading.Event) -> RunResult:
+            seen_scales.append(req.settings.loop_cap_scale)
+            return RunResult(
+                RunStatus.SUCCESS, tmp_path / "run-1", "ok", Usage(1, 1, 0), Decimal(0)
+            )
+
+    # 1. Explicit CLI flag wins over AGENT_LOOP_CAP_SCALE
+    monkeypatch.setenv("AGENT_LOOP_CAP_SCALE", "2.5")
+    rc = main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path),
+            "--accept-remote-processing",
+            "--loop-cap-scale",
+            "4.0",
+        ],
+        engine_factory=lambda: FakeEngine(),
+        key_resolver=lambda: "sk-12345678",
+    )
+    assert rc == 0
+    assert seen_scales[-1] == 4.0
+    assert "caps=32/128/80" in capsys.readouterr().err
+
+    # 2. Invalid env or CLI scale returns exit code 2
+    monkeypatch.setenv("AGENT_LOOP_CAP_SCALE", "abc")
+    rc_bad_env = main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path),
+            "--accept-remote-processing",
+        ],
+        engine_factory=lambda: FakeEngine(),
+        key_resolver=lambda: "sk-12345678",
+    )
+    assert rc_bad_env == 2
+
+    monkeypatch.delenv("AGENT_LOOP_CAP_SCALE", raising=False)
+    rc_bad_cli = main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path),
+            "--accept-remote-processing",
+            "--loop-cap-scale",
+            "11",
+        ],
+        engine_factory=lambda: FakeEngine(),
+        key_resolver=lambda: "sk-12345678",
+    )
+    assert rc_bad_cli == 2

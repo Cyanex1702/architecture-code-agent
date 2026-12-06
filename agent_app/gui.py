@@ -92,6 +92,7 @@ class _SettingsDialog(tk.Toplevel):
             "max_cost_usd": tk.StringVar(value=str(current.max_cost_usd)),
             "context_tokens": tk.StringVar(value=str(current.context_tokens)),
             "output_tokens": tk.StringVar(value=str(current.output_tokens)),
+            "loop_cap_scale": tk.StringVar(value=str(current.loop_cap_scale)),
         }
 
         labels = [
@@ -102,6 +103,7 @@ class _SettingsDialog(tk.Toplevel):
             ("max_cost_usd", "Max estimated cost (USD, DeepSeek only)"),
             ("context_tokens", "Context window target (tokens)"),
             ("output_tokens", "Max output tokens per turn"),
+            ("loop_cap_scale", "Loop cap scale (1-10)"),
         ]
         for row_idx, (key, lbl) in enumerate(labels):
             ttk.Label(frame, text=lbl).grid(row=row_idx, column=0, sticky="w", pady=3, padx=(0, 8))
@@ -127,6 +129,7 @@ class _SettingsDialog(tk.Toplevel):
         self._vars["max_cost_usd"].set(str(d.max_cost_usd))
         self._vars["context_tokens"].set(str(d.context_tokens))
         self._vars["output_tokens"].set(str(d.output_tokens))
+        self._vars["loop_cap_scale"].set(str(d.loop_cap_scale))
 
     def _save(self) -> None:
         try:
@@ -145,6 +148,7 @@ class _SettingsDialog(tk.Toplevel):
                 max_cost_usd=cost,
                 context_tokens=int(self._vars["context_tokens"].get().strip()),
                 output_tokens=int(self._vars["output_tokens"].get().strip()),
+                loop_cap_scale=float(self._vars["loop_cap_scale"].get().strip()),
             )
             validate_settings(candidate)
         except (ValueError, InvalidOperation, InputError) as exc:

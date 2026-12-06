@@ -48,6 +48,7 @@ PROVIDER_PRESETS: dict[str, str] = {
 }
 OLLAMA_DUMMY_KEY = "ollama"
 _UNSET_STR: Any = object()
+_UNSET_FLOAT: Any = object()
 
 
 @dataclass(slots=True)
@@ -62,6 +63,7 @@ class Settings:
     output_tokens: int = 8_192
     provider: str = "deepseek"
     base_url: str = _UNSET_STR
+    loop_cap_scale: float = _UNSET_FLOAT
 
     def __post_init__(self) -> None:
         if not self.provider:
@@ -70,6 +72,8 @@ class Settings:
             self.base_url = PROVIDER_PRESETS.get(self.provider, "")
         if self.model is _UNSET_STR:
             self.model = "deepseek-v4-pro" if self.provider == "deepseek" else ""
+        if self.loop_cap_scale is _UNSET_FLOAT:
+            self.loop_cap_scale = 1.0 if self.provider == "deepseek" else 3.0
 
 
 @dataclass(slots=True)

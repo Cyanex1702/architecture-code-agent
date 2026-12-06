@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .config import (
     BASE_URL_ENV_VAR,
+    LOOP_CAP_SCALE_ENV_VAR,
     PROVIDER_ENV_VAR,
     REQUIRED_MODEL,
     format_terminal_status,
@@ -25,7 +26,7 @@ from .config import (
     sanitize_base_url_for_log,
     validate_settings,
 )
-from .engine import AgentEngine
+from .engine import AgentEngine, effective_loop_caps
 from .errors import AgentError, Cancelled, InputError
 from .events import Redactor
 from .llm import DeepSeekClient
@@ -128,6 +129,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_run.add_argument("--max-cost-usd", type=str, default=None)
     p_run.add_argument("--context-tokens", type=int, default=None)
     p_run.add_argument("--output-tokens", type=int, default=None)
+    p_run.add_argument(
+        "--loop-cap-scale",
+        type=float,
+        default=None,
+        help=(
+            "Scale factor (1.0-10.0) for phase loop caps "
+            "(default: 1.0 for deepseek, 3.0 for other providers; env: AGENT_LOOP_CAP_SCALE)."
+        ),
+    )
 
     return parser.parse_args(argv)
 
@@ -202,6 +212,22 @@ def _apply_overrides(base: Settings, args: argparse.Namespace) -> Settings:
             raise InputError(
                 "SETTINGS_INVALID", f"Invalid --max-cost-usd: {args.max_cost_usd}"
             ) from exc
+
+    cli_scale = getattr(args, "loop_cap_scale", None)
+    env_scale = os.environ.get(LOOP_CAP_SCALE_ENV_VAR, "").strip() or None
+    if cli_scale is not None:
+        updates["loop_cap_scale"] = cli_scale
+    elif env_scale is not None:
+        try:
+            updates["loop_cap_scale"] = float(env_scale)
+        except ValueError as exc:
+            raise InputError(
+                "SETTINGS_INVALID",
+                f"Invalid {LOOP_CAP_SCALE_ENV_VAR}: {env_scale!r}",
+            ) from exc
+    elif provider != base.provider:
+        updates["loop_cap_scale"] = 1.0 if provider == "deepseek" else 3.0
+
     merged = replace(base, **updates)
     validate_settings(merged)
     return merged
@@ -307,9 +333,12 @@ def main(
         redactor = Redactor(secrets)
         official = is_official_submission_run(settings)
         clean_url = sanitize_base_url_for_log(settings.base_url)
+        caps = effective_loop_caps(settings)
+        caps_str = f"{caps['PLAN']}/{caps['GENERATE']}/{caps['VERIFY']}"
         print(
             f"[HEADER] provider={settings.provider} base_url={clean_url} "
-            f"model={settings.model} official_submission_run={str(official).lower()}",
+            f"model={settings.model} official_submission_run={str(official).lower()} "
+            f"caps={caps_str}",
             file=sys.stderr,
         )
         cancel = threading.Event()

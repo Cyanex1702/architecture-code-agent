@@ -1549,3 +1549,266 @@ def test_finish_phase_refused_without_plan_and_in_generate_verify(
         "FINISH_REJECTED",
         "OK",
     ]
+
+
+def test_loop_cap_scale_refused_finish_streak_and_alternating_empty_turns(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    plan = _valid_plan_for_tiny()
+
+    def _turns_7_reads_then_plan() -> list[ModelTurn]:
+        seq = [
+            ModelTurn(
+                None,
+                [
+                    _tc(
+                        f"r{i}",
+                        "read_architecture",
+                        {"section": "requirements", "offset": i, "limit": 1},
+                    )
+                ],
+                "tool_calls",
+                Usage(10, 10, 0),
+            )
+            for i in range(7)
+        ]
+        seq.extend(
+            [
+                ModelTurn(
+                    None,
+                    [_tc("sp", "submit_plan", {"expected_revision": 0, "plan": plan})],
+                    "tool_calls",
+                    Usage(20, 20, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [_tc("fp", "finish_phase", {"phase": "PLAN", "summary": "ok", "blockers": []})],
+                    "tool_calls",
+                    Usage(10, 10, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [
+                        _tc(
+                            "g1",
+                            "write_file",
+                            {
+                                "path": "README.md",
+                                "content": "How to run and test.",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "g2",
+                            "write_file",
+                            {
+                                "path": "Dockerfile",
+                                "content": "FROM python:3.11\n",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "g3",
+                            "write_file",
+                            {
+                                "path": "requirements.txt",
+                                "content": "pytest\n",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "g4",
+                            "write_file",
+                            {
+                                "path": "docs/traceability.csv",
+                                "content": "FR-1,ASR-1\n",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "g5",
+                            "write_file",
+                            {
+                                "path": "docs/architecture-decisions.md",
+                                "content": "# DEC-1\n",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "g6",
+                            "write_file",
+                            {
+                                "path": "app.py",
+                                "content": "def add(a, b):\n    return a + b\n",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "g7",
+                            "write_file",
+                            {
+                                "path": "tests/test_app.py",
+                                "content": "def test_x():\n    assert 1 + 1 == 2\n",
+                                "expected_sha256": None,
+                            },
+                        ),
+                        _tc(
+                            "ut1",
+                            "update_todo",
+                            {
+                                "todo_id": "TODO-1",
+                                "status": "done",
+                                "evidence": ["app.py"],
+                                "expected_revision": 1,
+                            },
+                        ),
+                        _tc(
+                            "ut2",
+                            "update_todo",
+                            {
+                                "todo_id": "TODO-2",
+                                "status": "done",
+                                "evidence": ["tests/test_app.py"],
+                                "expected_revision": 2,
+                            },
+                        ),
+                    ],
+                    "tool_calls",
+                    Usage(30, 30, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [
+                        _tc(
+                            "fg",
+                            "finish_phase",
+                            {"phase": "GENERATE", "summary": "done", "blockers": []},
+                        )
+                    ],
+                    "tool_calls",
+                    Usage(10, 10, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [_tc("vi", "run_command", {"recipe": "PY_INSTALL", "timeout_seconds": 30})],
+                    "tool_calls",
+                    Usage(10, 10, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [_tc("vt", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+                    "tool_calls",
+                    Usage(10, 10, 0),
+                ),
+                ModelTurn(
+                    None,
+                    [
+                        _tc(
+                            "fv",
+                            "finish_phase",
+                            {"phase": "VERIFY", "summary": "done", "blockers": []},
+                        )
+                    ],
+                    "tool_calls",
+                    Usage(10, 10, 0),
+                ),
+            ]
+        )
+        return seq
+
+    # 1. Scale 1.0 -> 7 reads + submit leaves finish on turn 9 > 8 cap -> FAILED
+    e1 = AgentEngine(
+        lambda *_a: _ScriptedClient(_turns_7_reads_then_plan()),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r1 = e1.run(
+        RunRequest(doc_p, view_p, tmp_path / "s1", Settings(loop_cap_scale=1.0)),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r1.status == RunStatus.FAILED
+    assert "PLAN reached its limit of 8 turns" in r1.reason
+    assert "reads=7, submits=1" in r1.reason
+
+    # 2. Scale 3.0 -> 24 PLAN cap succeeds cleanly
+    e2 = AgentEngine(
+        lambda *_a: _ScriptedClient(_turns_7_reads_then_plan()),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r2 = e2.run(
+        RunRequest(
+            doc_p,
+            view_p,
+            tmp_path / "s3",
+            Settings(provider="ollama", model="qwen2.5-coder:14b"),
+            allow_execution=True,
+        ),
+        "ollama",
+        threading.Event(),
+    )
+    assert r2.status == RunStatus.SUCCESS, r2.reason
+
+    # 3. 3 refused finishes with distinct summaries -> finish_phase refused 3 times
+    refuse3_turns = [
+        ModelTurn(
+            None,
+            [
+                _tc(
+                    f"rf{i}",
+                    "finish_phase",
+                    {"phase": "PLAN", "summary": f"try {i}", "blockers": []},
+                )
+            ],
+            "tool_calls",
+            Usage(10, 5, 0),
+        )
+        for i in range(3)
+    ]
+    e3 = AgentEngine(
+        lambda *_a: _ScriptedClient(refuse3_turns),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r3 = e3.run(
+        RunRequest(doc_p, view_p, tmp_path / "refuse3", Settings()),
+        "sk-12345678",
+        threading.Event(),
+    )
+    assert r3.status == RunStatus.FAILED
+    assert "finish_phase was refused 3 times" in r3.reason
+
+    # 4. Alternating text-only and refused finish must still terminate via empty_streak
+    alt_turns = [
+        ModelTurn("I will plan now.", [], "stop", Usage(10, 5, 0)),
+        ModelTurn(
+            None,
+            [_tc("rf_a", "finish_phase", {"phase": "PLAN", "summary": "alt", "blockers": []})],
+            "tool_calls",
+            Usage(10, 5, 0),
+        ),
+        ModelTurn("Still thinking...", [], "stop", Usage(10, 5, 0)),
+    ]
+    e4 = AgentEngine(
+        lambda *_a: _ScriptedClient(alt_turns),
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    r4 = e4.run(
+        RunRequest(
+            doc_p,
+            view_p,
+            tmp_path / "alt",
+            Settings(provider="ollama", model="qwen2.5-coder:14b"),
+        ),
+        "ollama",
+        threading.Event(),
+    )
+    assert r4.status == RunStatus.FAILED
+    assert "2 consecutive turns with no tool calls" in r4.reason

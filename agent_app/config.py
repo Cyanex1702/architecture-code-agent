@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import tempfile
@@ -29,6 +30,7 @@ OPENROUTER_KEY_ENV_VAR = "OPENROUTER_API_KEY"
 GENERIC_KEY_ENV_VAR = "AGENT_API_KEY"
 PROVIDER_ENV_VAR = "AGENT_PROVIDER"
 BASE_URL_ENV_VAR = "AGENT_BASE_URL"
+LOOP_CAP_SCALE_ENV_VAR = "AGENT_LOOP_CAP_SCALE"
 REQUIRED_MODEL = "deepseek-v4-pro"
 DPAPI_DESCRIPTION = "ArchitectureCodeAgent-API-Key"
 _LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -274,10 +276,18 @@ def validate_settings(settings: Settings) -> None:
     if settings.max_cost_usd <= Decimal("0") or settings.max_cost_usd > Decimal("1000"):
         raise InputError("SETTINGS_INVALID", "max_cost_usd must be in (0, 1000].")
 
+    if isinstance(settings.loop_cap_scale, bool) or not isinstance(
+        settings.loop_cap_scale, (int, float)
+    ):
+        raise InputError("SETTINGS_INVALID", "loop_cap_scale must be a number in [1, 10].")
+    scale_f = float(settings.loop_cap_scale)
+    if not math.isfinite(scale_f) or scale_f < 1.0 or scale_f > 10.0:
+        raise InputError("SETTINGS_INVALID", "loop_cap_scale must be between 1.0 and 10.0.")
+
 
 def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     return {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "provider": settings.provider,
         "base_url": settings.base_url.strip(),
         "model": settings.model.strip(),
@@ -288,6 +298,7 @@ def _settings_to_dict(settings: Settings) -> dict[str, Any]:
         "max_cost_usd": str(settings.max_cost_usd),
         "context_tokens": settings.context_tokens,
         "output_tokens": settings.output_tokens,
+        "loop_cap_scale": float(settings.loop_cap_scale),
     }
 
 
@@ -306,6 +317,10 @@ def _settings_from_dict(raw: dict[str, Any]) -> Settings:
         raise InputError("SETTINGS_INVALID", "Invalid provider in config.json.")
     default_url = PROVIDER_PRESETS[provider]
     default_model = REQUIRED_MODEL if provider == "deepseek" else ""
+    default_scale = 1.0 if provider == "deepseek" else 3.0
+    scale_raw = raw.get("loop_cap_scale", default_scale)
+    if isinstance(scale_raw, bool) or not isinstance(scale_raw, (int, float)):
+        raise InputError("SETTINGS_INVALID", "Invalid loop_cap_scale in config.json.")
 
     parsed = Settings(
         provider=provider,
@@ -318,6 +333,7 @@ def _settings_from_dict(raw: dict[str, Any]) -> Settings:
         max_cost_usd=cost,
         context_tokens=raw.get("context_tokens", defaults.context_tokens),
         output_tokens=raw.get("output_tokens", defaults.output_tokens),
+        loop_cap_scale=float(scale_raw),
     )
     validate_settings(parsed)
     return parsed

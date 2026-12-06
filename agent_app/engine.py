@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
@@ -28,6 +29,7 @@ from .models import (
     RunRequest,
     RunResult,
     RunStatus,
+    Settings,
     ToolResult,
     utc_now_iso,
 )
@@ -49,6 +51,15 @@ MAX_EMPTY_STREAK = 2
 MAX_NO_PROGRESS_SIG = 3
 MAX_COMPACTIONS_NO_PROGRESS = 2
 MAX_REPAIR_CYCLES = 3
+MAX_REJECTED_FINISH_STREAK = 3
+
+
+def effective_loop_caps(settings: Settings) -> dict[Phase, int]:
+    """Return effective phase iteration caps scaled by ``settings.loop_cap_scale``."""
+    return {
+        phase: max(1, math.ceil(cap * settings.loop_cap_scale))
+        for phase, cap in PHASE_LOOP_CAPS.items()
+    }
 
 
 def _architecture_index(arch: Json) -> Json:
@@ -157,9 +168,15 @@ class AgentEngine:
 
         registry.reset_completion_candidate()
         tools = registry.schemas(phase)
-        max_iters = PHASE_LOOP_CAPS[phase]
+        max_iters = effective_loop_caps(budget._settings)[phase]
 
         empty_streak = 0
+        rejected_finish_streak = 0
+        last_rejection_msg = ""
+        reads = 0
+        submits = 0
+        finishes = 0
+        no_tool_turns = 0
         last_sig: tuple[Any, ...] | None = None
         same_sig_count = 0
         last_manifest_hash = self._workspace.snapshot()["manifest_hash"]
@@ -226,6 +243,7 @@ class AgentEngine:
                 raise
 
             if not turn.calls:
+                no_tool_turns += 1
                 empty_streak += 1
                 context.append_turn(turn, [])
                 if empty_streak >= MAX_EMPTY_STREAK:
@@ -235,16 +253,21 @@ class AgentEngine:
                         f"calls in {phase.value}.",
                     )
                 missing = self._check_phase_gate(phase)
-                hint = (
-                    "No tool calls were returned. Complete required actions or "
-                    "call finish_phase alone."
-                )
+                if budget._settings.provider != "deepseek":
+                    hint = (
+                        "Your last reply had no tool call. Reply with a real tool call "
+                        "(not text). To submit the plan call submit_plan with "
+                        "{expected_revision, plan}."
+                    )
+                else:
+                    hint = (
+                        "No tool calls were returned. Complete required actions or "
+                        "call finish_phase alone."
+                    )
                 if missing:
                     hint += f" Missing gate items: {missing[:5]}"
                 context.inject_user_note(hint)
                 continue
-
-            empty_streak = 0
 
             # Validate unique tool call IDs across the run
             batch_ids: set[str] = set()
@@ -260,14 +283,22 @@ class AgentEngine:
             has_finish = any(c.name == "finish_phase" for c in turn.calls)
             results: list[ToolResult] = []
             accepted_candidate: Json | None = None
+            last_gate_issues: list[str] = []
             for call in turn.calls:
                 check_cancel(cancel)
+                if call.name in {"read_architecture", "read_source", "list_dir", "read_file"}:
+                    reads += 1
+                elif call.name == "submit_plan":
+                    submits += 1
+                elif call.name == "finish_phase":
+                    finishes += 1
                 if call.name == "finish_phase" and has_finish and len(turn.calls) > 1:
                     res = ToolResult(
                         False,
                         "INVALID_BATCH",
                         {"message": ("finish_phase must be the only tool call in its response.")},
                     )
+                    last_rejection_msg = str(res.data.get("message", ""))[:300]
                     results.append(res)
                     self._emit_event(
                         "tool_result",
@@ -280,6 +311,7 @@ class AgentEngine:
                 if len(turn.calls) == 1 and call.name == "finish_phase" and res.ok:
                     gate_issues = self._check_phase_gate(phase)
                     if gate_issues:
+                        last_gate_issues = list(gate_issues[:6])
                         registry.reset_completion_candidate()
                         if (
                             phase == Phase.PLAN
@@ -315,6 +347,8 @@ class AgentEngine:
                         )
                     else:
                         accepted_candidate = registry.completion_candidate()
+                if not res.ok and isinstance(res.data.get("message"), str):
+                    last_rejection_msg = res.data["message"][:300]
                 results.append(res)
                 self._emit_event(
                     "tool_result",
@@ -324,6 +358,23 @@ class AgentEngine:
                 )
 
             context.append_turn(turn, results)
+
+            lone_finish_rejected = (
+                len(turn.calls) == 1
+                and turn.calls[0].name == "finish_phase"
+                and results[0].code == "FINISH_REJECTED"
+            )
+            if lone_finish_rejected:
+                rejected_finish_streak += 1
+                if rejected_finish_streak >= MAX_REJECTED_FINISH_STREAK:
+                    raise AgentError(
+                        "NO_PROGRESS",
+                        f"finish_phase was refused {rejected_finish_streak} times: "
+                        f"{'; '.join(last_gate_issues)}",
+                    )
+            else:
+                empty_streak = 0
+                rejected_finish_streak = 0
 
             if phase == Phase.VERIFY:
                 for call, res in zip(turn.calls, results, strict=True):
@@ -368,7 +419,13 @@ class AgentEngine:
                 last_sig = sig
                 same_sig_count = 1
 
-        raise BudgetError_or_no_progress(phase, max_iters)
+        raise AgentError(
+            "NO_PROGRESS",
+            f"{phase.value} reached its limit of {max_iters} turns. "
+            f"Last host feedback: {last_rejection_msg or 'none'}. "
+            f"Turns used: reads={reads}, submits={submits}, finishes={finishes}, "
+            f"no-tool turns={no_tool_turns}.",
+        )
 
     def run(self, request: RunRequest, key: str, cancel: Cancel) -> RunResult:
         """Execute a complete bounded generation run."""
@@ -395,16 +452,21 @@ class AgentEngine:
             self._emit(ev)
 
         self._emit_fn = combined_emit
+        caps = effective_loop_caps(request.settings)
+        caps_str = f"{caps[Phase.PLAN]}/{caps[Phase.GENERATE]}/{caps[Phase.VERIFY]}"
         self._emit_event(
             "header",
             Phase.PREPROCESS,
             f"provider={request.settings.provider} base_url={clean_url} "
-            f"model={request.settings.model} official_submission_run={str(official).lower()}",
+            f"model={request.settings.model} official_submission_run={str(official).lower()} "
+            f"caps={caps_str}",
             {
                 "provider": request.settings.provider,
                 "base_url": clean_url,
                 "model": request.settings.model,
                 "official_submission_run": official,
+                "loop_cap_scale": request.settings.loop_cap_scale,
+                "effective_caps": {p.value: c for p, c in caps.items()},
             },
         )
         budget = (
@@ -632,6 +694,10 @@ class AgentEngine:
                 "max_seconds": request.settings.max_seconds,
                 "max_tokens": request.settings.max_tokens,
                 "max_cost_usd": str(request.settings.max_cost_usd),
+                "loop_cap_scale": request.settings.loop_cap_scale,
+                "effective_caps": {
+                    p.value: c for p, c in effective_loop_caps(request.settings).items()
+                },
                 "allow_execution": request.allow_execution,
             }
             report_error: str | None = None

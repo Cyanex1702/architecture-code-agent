@@ -195,3 +195,25 @@ def test_redactor_and_event_sink_preserve_terminal_and_scrub_secrets(tmp_path: P
     first = json.loads(log_text.splitlines()[0])
     assert first["data"]["api_key"] == "[REDACTED]"
     assert "[REDACTED]" in first["message"]
+
+
+def test_loop_cap_scale_defaults_and_bounds(tmp_path: Path) -> None:
+    from agent_app.engine import effective_loop_caps
+    from agent_app.models import Phase
+
+    ds = Settings()
+    assert ds.loop_cap_scale == 1.0
+    assert effective_loop_caps(ds) == {Phase.PLAN: 8, Phase.GENERATE: 32, Phase.VERIFY: 20}
+
+    ol = Settings(provider="ollama", model="qwen2.5-coder:14b")
+    assert ol.loop_cap_scale == 3.0
+    assert effective_loop_caps(ol) == {Phase.PLAN: 24, Phase.GENERATE: 96, Phase.VERIFY: 60}
+
+    save_settings(ol, base_dir=tmp_path)
+    loaded = load_settings(base_dir=tmp_path)
+    assert loaded.loop_cap_scale == 3.0
+
+    for bad_scale in (0.5, 10.1, float("nan"), True):
+        with pytest.raises(InputError) as exc:
+            validate_settings(Settings(loop_cap_scale=bad_scale))  # type: ignore[arg-type]
+        assert exc.value.code == "SETTINGS_INVALID"
