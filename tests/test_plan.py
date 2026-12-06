@@ -282,3 +282,47 @@ def test_plan_store_extra_validation_paths(
     p5["files"][0]["requirement_ids"] = ["FR-999"]
     with pytest.raises(PolicyError):
         store.replace(p5, 0)
+
+
+def test_plan_missing_two_mandatory_files_is_deterministic_across_hash_seeds(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    import json
+    import os
+    import subprocess
+    import sys
+
+    doc_p, view_p = tiny_fixture_paths
+    bad_plan = _valid_plan_for_tiny()
+    bad_plan["files"] = [
+        f for f in bad_plan["files"] if f["path"] not in {"README.md", "Dockerfile"}
+    ]
+    plan_json = json.dumps(bad_plan)
+    script = (
+        "import json, os\n"
+        "from pathlib import Path\n"
+        "from agent_app.preprocess import preprocess\n"
+        "from agent_app.workspace import Workspace\n"
+        "from agent_app.plan import PlanStore\n"
+        "from agent_app.errors import PolicyError\n"
+        f"arch = preprocess(Path(r'{doc_p}').read_text(encoding='utf-8'), "
+        f"Path(r'{view_p}').read_text(encoding='utf-8'))\n"
+        "seed = os.environ['PYTHONHASHSEED']\n"
+        f"ws = Workspace.create(Path(r'{tmp_path}') / f'sub_{{seed}}')\n"
+        "st = PlanStore(ws, arch)\n"
+        f"p = json.loads({plan_json!r})\n"
+        "try:\n"
+        "    st.replace(p, 0)\n"
+        "except PolicyError as e:\n"
+        "    print(e.message)\n"
+    )
+    outputs = []
+    for seed in ("1", "42", "999"):
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        out = subprocess.check_output(
+            [sys.executable, "-"], input=script, env=env, text=True
+        ).strip()
+        assert "README.md" in out and "Dockerfile" in out
+        outputs.append(out)
+    assert len(set(outputs)) == 1

@@ -10,6 +10,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .errors import AgentError, BudgetError, Cancelled, PolicyError, check_cancel
+from .feedback import format_schema_errors, summarize_schema_errors
 from .file_tools import MAX_TOOL_RESULT_BYTES, edit_file, list_dir, read_file, write_file
 from .models import Cancel, Json, Phase, ToolCall, ToolResult
 from .plan import PlanStore
@@ -173,12 +174,20 @@ class ToolRegistry:
             raise PolicyError("INVALID_ARGS", "Tool arguments JSON must decode to an object.")
 
         validator = self._validators[call.name]
-        errors = sorted(validator.iter_errors(parsed), key=lambda e: list(e.path))
+        errors = list(validator.iter_errors(parsed))
         if errors:
-            first = errors[0]
+            param_schema = self._schema_by_name[call.name]["function"]["parameters"]
+            formatted = format_schema_errors(errors, param_schema)
+            details: Json = {"errors": formatted}
+            hint = ""
+            if call.name == "submit_plan":
+                hint = "Minimal valid call: see the worked example in the system prompt."
+                details["example"] = "submit_plan"
+                details["hint"] = hint
             raise PolicyError(
                 "INVALID_ARGS",
-                f"Arguments failed schema validation at {list(first.path)}: {first.message}",
+                summarize_schema_errors(formatted, hint=hint),
+                details=details,
             )
         return parsed
 
@@ -405,6 +414,9 @@ class ToolRegistry:
         except (BudgetError, Cancelled):
             raise
         except AgentError as exc:
-            return ToolResult(False, exc.code, {"message": exc.message})
+            data: Json = {"message": exc.message}
+            if exc.details:
+                data.update(exc.details)
+            return ToolResult(False, exc.code, data)
         except Exception as exc:
             return ToolResult(False, "TOOL_ERROR", {"message": f"Tool execution error: {exc}"})

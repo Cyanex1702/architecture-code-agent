@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 from pathlib import Path
@@ -12,6 +13,7 @@ from agent_app.plan import PlanStore
 from agent_app.preprocess import preprocess
 from agent_app.registry import ToolRegistry
 from agent_app.workspace import Workspace
+from tests.test_plan import _valid_plan_for_tiny
 
 
 class _FakeBudget:
@@ -390,3 +392,59 @@ def test_registry_summarizes_oversized_architecture_item_and_line_too_large(
     )
     assert not res_src.ok
     assert res_src.code == "LINE_TOO_LARGE"
+
+
+def test_validation_feedback_multiple_errors_and_short_stringified_plan(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+    ws = Workspace.create(tmp_path)
+    plan_store = PlanStore(ws, arch)
+    reg = ToolRegistry(
+        workspace=ws,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=plan_store,
+        runner=None,
+        budget=_FakeBudget(),
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+    )
+
+    # 1. Plan with 4 distinct schema mistakes -> 4 entries returned, each < 300 chars
+    bad_plan = copy.deepcopy(_valid_plan_for_tiny())
+    bad_plan["stack"] = "RUST"
+    del bad_plan["files"][0]["requirement_ids"]
+    del bad_plan["todos"][0]["evidence"]
+    bad_plan["extra_top_key"] = "unexpected"
+    res4 = reg.dispatch(
+        ToolCall("c4", "submit_plan", json.dumps({"expected_revision": 0, "plan": bad_plan})),
+        Phase.PLAN,
+    )
+    assert not res4.ok
+    assert res4.code == "INVALID_ARGS"
+    errs = res4.data["errors"]
+    assert len(errs) == 4
+    for entry in errs:
+        assert "path" in entry and "expected" in entry and "got" in entry
+        assert len(json.dumps(entry)) <= 300
+    assert res4.data.get("example") == "submit_plan"
+
+    # 2. Stringified plan (>1200 chars) -> short message < 400 chars saying plan must be an object
+    huge_str_plan = json.dumps(_valid_plan_for_tiny()) + (" " * 400)
+    res_str = reg.dispatch(
+        ToolCall(
+            "c_str",
+            "submit_plan",
+            json.dumps({"expected_revision": 0, "plan": huge_str_plan}),
+        ),
+        Phase.PLAN,
+    )
+    assert not res_str.ok
+    assert res_str.code == "INVALID_ARGS"
+    msg = res_str.data["message"]
+    assert len(msg) < 400
+    assert "plan must be an object, got string" in msg

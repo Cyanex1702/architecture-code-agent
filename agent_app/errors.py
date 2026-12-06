@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from .models import Cancel
+from .models import Cancel, Json
 
 
 class AgentError(Exception):
     """Base typed error with stable error code."""
 
-    def __init__(self, code: str, message: str, retryable: bool = False) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        retryable: bool = False,
+        *,
+        details: Json | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.details = details
 
     def __str__(self) -> str:
         return f"[{self.code}] {self.message}"

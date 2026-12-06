@@ -8,6 +8,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .errors import PolicyError
+from .feedback import format_schema_errors, summarize_schema_errors
 from .models import Json, utc_now_iso
 from .resources import load_schema
 from .workspace import Workspace
@@ -95,14 +96,17 @@ class PlanStore:
         }
 
     def _validate_plan(self, plan: Json, *, is_initial: bool) -> None:
-        errors = sorted(self._validator.iter_errors(plan), key=lambda e: list(e.path))
+        errors = list(self._validator.iter_errors(plan))
         if errors:
-            first = errors[0]
+            formatted = format_schema_errors(errors, prefix="plan")
+            hint = "Minimal valid call: see the worked example in the system prompt."
             raise PolicyError(
                 "PLAN_INVALID",
-                f"Plan failed schema validation at {list(first.path)}: {first.message}",
+                summarize_schema_errors(formatted, hint=hint),
+                details={"errors": formatted, "example": "submit_plan", "hint": hint},
             )
 
+        issues: list[str] = []
         manifest_path: str = plan["manifest_path"]
         self._workspace.resolve(manifest_path, write=True)
 
@@ -114,90 +118,72 @@ class PlanStore:
             self._workspace.resolve(p, write=True)
             fold = p.casefold()
             if fold in folded_paths:
-                raise PolicyError("PLAN_INVALID", f"Duplicate/colliding planned path: {p!r}")
+                issues.append(f"Duplicate/colliding planned path: {p!r}")
             folded_paths.add(fold)
             file_paths.add(p)
 
-        for req_file in MANDATORY_FILES:
-            if req_file not in file_paths:
-                raise PolicyError("PLAN_INVALID", f"Plan missing mandatory file: {req_file}")
+        missing_mandatory = [req for req in sorted(MANDATORY_FILES) if req not in file_paths]
+        if missing_mandatory:
+            issues.append(f"Plan missing mandatory files: {', '.join(missing_mandatory)}")
         if manifest_path not in file_paths:
-            raise PolicyError(
-                "PLAN_INVALID",
-                f"Plan manifest_path {manifest_path!r} must be listed in files.",
-            )
+            issues.append(f"Plan manifest_path {manifest_path!r} must be listed in files.")
 
         has_source = any(
             not _is_test_path(p) and not _is_doc_or_meta_file(p, manifest_path) for p in file_paths
         )
         has_test = any(_is_test_path(p) for p in file_paths)
         if not has_source:
-            raise PolicyError("PLAN_INVALID", "Plan must include at least one source file.")
+            issues.append("Plan must include at least one source file.")
         if not has_test:
-            raise PolicyError("PLAN_INVALID", "Plan must include at least one test file.")
+            issues.append("Plan must include at least one test file.")
 
         # Validate tests
         test_ids: set[str] = set()
         for tentry in plan["tests"]:
             tid = tentry["id"]
             if tid in test_ids:
-                raise PolicyError("PLAN_INVALID", f"Duplicate test ID: {tid!r}")
+                issues.append(f"Duplicate test ID: {tid!r}")
             test_ids.add(tid)
             if not tentry["paths"]:
-                raise PolicyError("PLAN_INVALID", f"Test {tid!r} must specify at least one path.")
+                issues.append(f"Test {tid!r} must specify at least one path.")
             for tp in tentry["paths"]:
                 self._workspace.resolve(tp, write=True)
                 if tp not in file_paths:
-                    raise PolicyError(
-                        "PLAN_INVALID",
-                        f"Test {tid!r} references undeclared file path {tp!r}.",
-                    )
+                    issues.append(f"Test {tid!r} references undeclared file path {tp!r}.")
 
         # Validate requirements coverage
         plan_req_ids: set[str] = set()
         for rentry in plan["requirements"]:
             rid = rentry["id"]
             if rid in plan_req_ids:
-                raise PolicyError("PLAN_INVALID", f"Duplicate requirement entry: {rid!r}")
+                issues.append(f"Duplicate requirement entry: {rid!r}")
             plan_req_ids.add(rid)
             for rp in rentry["paths"]:
                 if rp not in file_paths:
-                    raise PolicyError(
-                        "PLAN_INVALID",
-                        f"Requirement {rid!r} references undeclared path {rp!r}.",
-                    )
+                    issues.append(f"Requirement {rid!r} references undeclared path {rp!r}.")
             for rtid in rentry["test_ids"]:
                 if rtid not in test_ids:
-                    raise PolicyError(
-                        "PLAN_INVALID",
-                        f"Requirement {rid!r} references unknown test ID {rtid!r}.",
-                    )
+                    issues.append(f"Requirement {rid!r} references unknown test ID {rtid!r}.")
             if rentry["status"] == "implement" and (not rentry["paths"] or not rentry["test_ids"]):
-                raise PolicyError(
-                    "PLAN_INVALID",
-                    f"Implemented requirement {rid!r} must reference paths and test_ids.",
-                )
+                issues.append(f"Implemented requirement {rid!r} must reference paths and test_ids.")
             if rentry["status"] == "defer" and len(rentry["rationale"].strip()) < 10:
-                raise PolicyError(
-                    "PLAN_INVALID",
-                    f"Deferred requirement {rid!r} must include a clear rationale.",
-                )
+                issues.append(f"Deferred requirement {rid!r} must include a clear rationale.")
 
-        for explicit_id in self._explicit_req_ids:
-            if explicit_id not in plan_req_ids:
-                raise PolicyError(
-                    "PLAN_INVALID",
-                    f"Plan omits explicit architecture requirement {explicit_id!r}.",
-                )
+        missing_explicit = [
+            eid for eid in sorted(self._explicit_req_ids) if eid not in plan_req_ids
+        ]
+        if missing_explicit:
+            issues.append(
+                f"Plan omits explicit requirements {missing_explicit!r}. "
+                "Every ID in architecture_index.requirements_ids must appear in plan.requirements."
+            )
 
         if self._plan is not None:
             prev_req_ids = {r["id"] for r in self._plan["requirements"]}
-            missing_prev = prev_req_ids - plan_req_ids
+            missing_prev = sorted(prev_req_ids - plan_req_ids)
             if missing_prev:
-                raise PolicyError(
-                    "PLAN_INVALID",
-                    f"Plan revision cannot erase previously covered requirements: "
-                    f"{sorted(missing_prev)}",
+                issues.append(
+                    f"Plan revision cannot erase previously covered requirements: {missing_prev}"
                 )
 
         # Validate file requirement_ids cross-references
@@ -205,10 +191,9 @@ class PlanStore:
         for fentry in plan["files"]:
             for fid in fentry["requirement_ids"]:
                 if fid not in valid_req_or_obs:
-                    raise PolicyError(
-                        "PLAN_INVALID",
+                    issues.append(
                         f"File {fentry['path']!r} references unknown "
-                        f"requirement/observation {fid!r}.",
+                        f"requirement/observation {fid!r}."
                     )
 
         # Validate decision source_refs
@@ -217,16 +202,15 @@ class PlanStore:
                 sid = ref["source_id"]
                 max_ln = self._source_max_lines.get(sid)
                 if max_ln is None:
-                    raise PolicyError("PLAN_INVALID", f"Decision {dec['id']}: unknown source {sid}")
-                if (
+                    issues.append(f"Decision {dec['id']}: unknown source {sid}")
+                elif (
                     ref["start_line"] < 1
                     or ref["end_line"] < ref["start_line"]
                     or ref["end_line"] > max_ln
                 ):
-                    raise PolicyError(
-                        "PLAN_INVALID",
+                    issues.append(
                         f"Decision {dec['id']}: invalid line range "
-                        f"{ref['start_line']}-{ref['end_line']}",
+                        f"{ref['start_line']}-{ref['end_line']}"
                     )
 
         # Validate todo DAG and status rules
@@ -234,35 +218,33 @@ class PlanStore:
         for todo in plan["todos"]:
             tid = todo["id"]
             if tid in todos_by_id:
-                raise PolicyError("PLAN_INVALID", f"Duplicate todo ID: {tid!r}")
+                issues.append(f"Duplicate todo ID: {tid!r}")
             todos_by_id[tid] = todo
 
         if not todos_by_id:
-            raise PolicyError("PLAN_INVALID", "Plan must include at least one todo item.")
+            issues.append("Plan must include at least one todo item.")
 
         for tid, todo in todos_by_id.items():
             for dep in todo["depends_on"]:
                 if dep not in todos_by_id:
-                    raise PolicyError(
-                        "PLAN_INVALID", f"Todo {tid!r} depends on unknown todo {dep!r}."
-                    )
+                    issues.append(f"Todo {tid!r} depends on unknown todo {dep!r}.")
                 if dep == tid:
-                    raise PolicyError("PLAN_INVALID", f"Todo {tid!r} cannot depend on itself.")
+                    issues.append(f"Todo {tid!r} cannot depend on itself.")
             if is_initial:
                 if todo["status"] != "pending" or todo["evidence"]:
-                    raise PolicyError(
-                        "PLAN_INVALID",
-                        f"Initial plan todo {tid!r} must have status='pending' and empty evidence.",
+                    issues.append(
+                        f"Initial plan todo {tid!r} must have status='pending' and empty evidence."
                     )
             elif todo["status"] == "done":
                 for dep in todo["depends_on"]:
-                    if todos_by_id[dep]["status"] != "done":
-                        raise PolicyError(
-                            "PLAN_INVALID",
-                            f"Todo {tid!r} cannot be 'done' while dependency "
-                            f"{dep!r} is not 'done'.",
+                    if dep in todos_by_id and todos_by_id[dep]["status"] != "done":
+                        issues.append(
+                            f"Todo {tid!r} cannot be 'done' while dependency {dep!r} is not 'done'."
                         )
-                self._validate_evidence_list(tid, todo["evidence"])
+                try:
+                    self._validate_evidence_list(tid, todo["evidence"])
+                except PolicyError as exc:
+                    issues.append(exc.message)
 
         # Cycle check via 3-color DFS
         state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
@@ -270,17 +252,28 @@ class PlanStore:
         def visit(node: str) -> None:
             st = state.get(node, 0)
             if st == 1:
-                raise PolicyError("PLAN_INVALID", f"Cycle detected in todo graph at {node!r}.")
+                issues.append(f"Cycle detected in todo graph at {node!r}.")
+                return
             if st == 2:
                 return
             state[node] = 1
             for dep in todos_by_id[node]["depends_on"]:
-                visit(dep)
+                if dep in todos_by_id:
+                    visit(dep)
             state[node] = 2
 
         for tid in todos_by_id:
             if state.get(tid, 0) == 0:
                 visit(tid)
+
+        unique_issues = list(dict.fromkeys(issues))[:8]
+        if unique_issues:
+            hint = "Minimal valid call: see the worked example in the system prompt."
+            raise PolicyError(
+                "PLAN_INVALID",
+                "; ".join(unique_issues),
+                details={"issues": unique_issues, "example": "submit_plan", "hint": hint},
+            )
 
     def _validate_evidence_list(self, todo_id: str, evidence: list[str]) -> None:
         if not evidence:
@@ -303,7 +296,8 @@ class PlanStore:
         if expected_revision != self._revision:
             raise PolicyError(
                 "PLAN_STALE",
-                f"Plan revision conflict: expected {expected_revision}, current {self._revision}.",
+                f"Plan revision conflict: expected {expected_revision}, current {self._revision}. "
+                f"Use expected_revision={self._revision}.",
             )
         plan_copy = copy.deepcopy(plan)
         self._validate_plan(plan_copy, is_initial=(self._revision == 0))
@@ -332,7 +326,8 @@ class PlanStore:
         if expected_revision != self._revision:
             raise PolicyError(
                 "PLAN_STALE",
-                f"Plan revision conflict: expected {expected_revision}, current {self._revision}.",
+                f"Plan revision conflict: expected {expected_revision}, current {self._revision}. "
+                f"Use expected_revision={self._revision}.",
             )
 
         todos_by_id: dict[str, Json] = {t["id"]: t for t in self._plan["todos"]}
