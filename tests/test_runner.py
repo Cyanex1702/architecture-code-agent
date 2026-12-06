@@ -495,3 +495,55 @@ def test_runner_windows_job_object_kills_detached_grandchild(tmp_path: Path) -> 
     gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
     time.sleep(0.3)
     assert not psutil.pid_exists(gc_pid), f"Detached grandchild {gc_pid} survived Job Object kill"
+
+
+def test_runner_timeout_nonzero_exit_and_no_wildcard_waitpid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Timeout must keep exit_code != 0 and never call waitpid(-1) or psutil parent.wait()."""
+    import psutil
+
+    ws = Workspace.create(tmp_path)
+    ws.atomic_write("requirements.txt", "pytest==9.2.0\n", create_only=True)
+    ws.atomic_write("tests/test_ok.py", "def test_ok(): assert True\n", create_only=True)
+    venv_py = (
+        ws.project / ".venv" / "Scripts" / "python.exe"
+        if sys.platform == "win32"
+        else ws.project / ".venv" / "bin" / "python"
+    )
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("", encoding="utf-8")
+
+    ext_py = Path(getattr(sys, "_base_executable", sys.executable))
+    real_popen = __import__("subprocess").Popen
+
+    def slow_popen(_argv, **kwargs):
+        return real_popen([str(ext_py), "-c", "import time; time.sleep(5)"], **kwargs)
+
+    waitpid_calls: list[int] = []
+    if hasattr(os, "waitpid"):
+        real_waitpid = os.waitpid
+
+        def tracking_waitpid(pid: int, options: int):
+            waitpid_calls.append(pid)
+            return real_waitpid(pid, options)
+
+        monkeypatch.setattr(os, "waitpid", tracking_waitpid)
+
+    psutil_parent_wait_called = False
+    orig_proc_wait = psutil.Process.wait
+
+    def guard_wait(self_proc, timeout=None):
+        nonlocal psutil_parent_wait_called
+        if runner._active_proc is not None and self_proc.pid == runner._active_proc.pid:
+            psutil_parent_wait_called = True
+        return orig_proc_wait(self_proc, timeout=timeout)
+
+    monkeypatch.setattr(psutil.Process, "wait", guard_wait)
+
+    runner = _make_runner(ws, python_exe=ext_py, popen_factory=slow_popen)
+    res = runner.run(Recipe.PY_TEST.value, 1)
+    assert res.timed_out is True
+    assert res.exit_code != 0
+    assert psutil_parent_wait_called is False
+    assert -1 not in waitpid_calls

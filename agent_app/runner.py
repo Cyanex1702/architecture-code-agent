@@ -851,15 +851,6 @@ class CommandRunner:
                         ):
                             pass
                     parent.kill()
-                    try:
-                        parent.wait(timeout=2)
-                    except (
-                        psutil.NoSuchProcess,
-                        psutil.TimeoutExpired,
-                        psutil.AccessDenied,
-                        OSError,
-                    ):
-                        pass
                 except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
                     pass
                 try:
@@ -867,25 +858,40 @@ class CommandRunner:
                 except Exception:
                     pass
                 if sys.platform != "win32":
-                    self._reap_posix_detached(active_token, pre_pids)
+                    self._reap_posix_detached(active_token, pre_pids, exclude_pid=pid)
             else:
                 proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
         except Exception:
             pass
 
-    def _reap_posix_detached(self, active_token: str | None, pre_pids: set[int]) -> None:
+    def _reap_posix_detached(
+        self,
+        active_token: str | None,
+        pre_pids: set[int],
+        *,
+        exclude_pid: int | None = None,
+    ) -> None:
         """Reap reparented subreaper descendants and token-tagged detached processes on POSIX."""
         me = os.getpid()
         targets: dict[int, psutil.Process] = {}
         try:
             for child in psutil.Process(me).children(recursive=True):
-                if child.pid not in pre_pids and child.pid != me:
+                if child.pid not in pre_pids and child.pid != me and child.pid != exclude_pid:
                     targets[child.pid] = child
         except Exception:
             pass
         if active_token:
             for cand in psutil.process_iter(["pid"]):
-                if cand.pid == me or cand.pid in pre_pids or cand.pid in targets:
+                if (
+                    cand.pid == me
+                    or cand.pid == exclude_pid
+                    or cand.pid in pre_pids
+                    or cand.pid in targets
+                ):
                     continue
                 try:
                     if cand.environ().get("_ACA_RUNNER_TOKEN") == active_token:
@@ -899,12 +905,8 @@ class CommandRunner:
             except (psutil.NoSuchProcess, psutil.TimeoutExpired, psutil.AccessDenied, OSError):
                 pass
         if hasattr(os, "waitpid") and hasattr(os, "WNOHANG"):
-            while True:
+            for vpid in targets:
                 try:
-                    reaped_pid, _ = os.waitpid(-1, os.WNOHANG)
-                    if reaped_pid == 0:
-                        break
-                except ChildProcessError:
-                    break
-                except OSError:
-                    break
+                    os.waitpid(vpid, os.WNOHANG)
+                except (ChildProcessError, OSError):
+                    pass
