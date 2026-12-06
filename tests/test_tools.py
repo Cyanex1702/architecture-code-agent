@@ -101,10 +101,12 @@ def test_registry_phase_gating_and_strict_json_validation(
 
     gen_tools = {s["function"]["name"] for s in reg.schemas(Phase.GENERATE)}
     assert "write_file" in gen_tools
+    assert "submit_plan" not in gen_tools
     assert "run_command" not in gen_tools
 
     ver_tools = {s["function"]["name"] for s in reg.schemas(Phase.VERIFY)}
     assert "run_command" in ver_tools
+    assert "submit_plan" not in ver_tools
 
     # Phase denied
     res_denied = reg.dispatch(
@@ -448,3 +450,38 @@ def test_validation_feedback_multiple_errors_and_short_stringified_plan(
     msg = res_str.data["message"]
     assert len(msg) < 400
     assert "plan must be an object, got string" in msg
+
+
+def test_submit_plan_refused_outside_plan_with_next_missing_file(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    ws, reg, _budget = _make_registry(tmp_path, tiny_fixture_paths)
+    plan_payload = _valid_plan_for_tiny()
+    res_plan = reg.dispatch(
+        ToolCall("p1", "submit_plan", json.dumps({"expected_revision": 0, "plan": plan_payload})),
+        Phase.PLAN,
+    )
+    assert res_plan.ok
+
+    # First missing planned file is README.md; create it so next missing becomes Dockerfile
+    ws.atomic_write("README.md", "# Tiny\n", expected_sha256=None)
+
+    res_gen = reg.dispatch(
+        ToolCall("p2", "submit_plan", json.dumps({"expected_revision": 1, "plan": plan_payload})),
+        Phase.GENERATE,
+    )
+    assert not res_gen.ok
+    assert res_gen.code == "PHASE_DENIED"
+    assert (
+        "The plan is already approved. You are in GENERATE. "
+        "Write the next missing file: Dockerfile." in res_gen.data["message"]
+    )
+    assert "Dockerfile" in res_gen.data.get("next_step", "")
+
+    res_ver = reg.dispatch(
+        ToolCall("p3", "submit_plan", json.dumps({"expected_revision": 1, "plan": plan_payload})),
+        Phase.VERIFY,
+    )
+    assert not res_ver.ok
+    assert res_ver.code == "PHASE_DENIED"
+    assert "The plan is already approved. You are in VERIFY." in res_ver.data["message"]

@@ -41,7 +41,6 @@ _PHASE_ALLOWED_TOOLS: dict[Phase, frozenset[str]] = {
             "read_file",
             "write_file",
             "edit_file",
-            "submit_plan",
             "update_todo",
             "finish_phase",
         }
@@ -54,7 +53,6 @@ _PHASE_ALLOWED_TOOLS: dict[Phase, frozenset[str]] = {
             "read_file",
             "write_file",
             "edit_file",
-            "submit_plan",
             "update_todo",
             "run_command",
             "finish_phase",
@@ -150,9 +148,41 @@ class ToolRegistry:
     def reset_completion_candidate(self) -> None:
         self._completion_candidate = None
 
+    def _next_missing_planned_file(self) -> str | None:
+        plan_doc = self._plan.get() or {}
+        plan_inner = plan_doc.get("plan")
+        if not isinstance(plan_inner, dict):
+            return None
+        for entry in plan_inner.get("files", []):
+            if not isinstance(entry, dict):
+                continue
+            rel = entry.get("path")
+            if isinstance(rel, str) and rel and not (self._workspace.project / rel).is_file():
+                return rel
+        return None
+
     def _parse_and_validate(self, call: ToolCall, phase: Phase) -> tuple[Json, list[str]]:
         if call.name not in self._schema_by_name:
             raise PolicyError("UNKNOWN_TOOL", f"Unknown tool name: {call.name!r}")
+        if call.name == "submit_plan" and phase != Phase.PLAN:
+            if phase == Phase.GENERATE:
+                next_file = self._next_missing_planned_file()
+                if next_file:
+                    msg = (
+                        "The plan is already approved. You are in GENERATE. "
+                        f"Write the next missing file: {next_file}."
+                    )
+                else:
+                    msg = (
+                        "The plan is already approved. You are in GENERATE and all planned "
+                        "files exist. Call finish_phase with phase=GENERATE."
+                    )
+            else:
+                msg = (
+                    f"The plan is already approved. You are in {phase.value}. "
+                    "Run verification commands or call finish_phase."
+                )
+            raise PolicyError("PHASE_DENIED", msg, details={"next_step": msg})
         if call.name not in _PHASE_ALLOWED_TOOLS.get(phase, frozenset()):
             raise PolicyError(
                 "PHASE_DENIED",

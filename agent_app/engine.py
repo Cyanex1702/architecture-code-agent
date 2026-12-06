@@ -166,6 +166,21 @@ class AgentEngine:
             )
         )
 
+    def _next_missing_planned_file(self) -> str | None:
+        if self._plan_store is None or self._workspace is None:
+            return None
+        plan_doc = self._plan_store.get() or {}
+        plan_inner = plan_doc.get("plan")
+        if not isinstance(plan_inner, dict):
+            return None
+        for entry in plan_inner.get("files", []):
+            if not isinstance(entry, dict):
+                continue
+            rel = entry.get("path")
+            if isinstance(rel, str) and rel and not (self._workspace.project / rel).is_file():
+                return rel
+        return None
+
     def _check_phase_gate(self, phase: Phase) -> list[str]:
         assert self._workspace is not None and self._plan_store is not None
         if phase == Phase.PLAN:
@@ -333,6 +348,20 @@ class AgentEngine:
                                 "Reply with a real tool call: call finish_phase now with "
                                 f"{{phase: {phase.value}, summary: <one line>, blockers: []}}."
                             )
+                        elif phase == Phase.GENERATE:
+                            next_file = self._next_missing_planned_file()
+                            if next_file:
+                                hint = (
+                                    "Your last reply had no tool call. Write the next missing "
+                                    f"planned file {next_file!r} by calling write_file with "
+                                    f'{{"path": "{next_file}", "content": "<full file text>"}} '
+                                    "(omit expected_sha256 for new files)."
+                                )
+                            else:
+                                hint = (
+                                    "Your last reply had no tool call. Reply with a real tool "
+                                    "call (not text)."
+                                )
                         else:
                             hint = (
                                 "Your last reply had no tool call. Reply with a real tool call "
