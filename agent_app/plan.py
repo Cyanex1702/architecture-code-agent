@@ -108,14 +108,25 @@ class PlanStore:
 
         issues: list[str] = []
         manifest_path: str = plan["manifest_path"]
-        self._workspace.resolve(manifest_path, write=True)
+        try:
+            self._workspace.resolve(manifest_path, write=True)
+        except PolicyError as exc:
+            issues.append(
+                f"File path 'plan.manifest_path' ({manifest_path!r}) is not allowed: {exc.message}"
+            )
 
         # Validate file paths, uniqueness (case-insensitive), and mandatory artifacts
         file_paths: set[str] = set()
         folded_paths: set[str] = set()
-        for fentry in plan["files"]:
+        for idx, fentry in enumerate(plan["files"]):
             p = fentry["path"]
-            self._workspace.resolve(p, write=True)
+            try:
+                self._workspace.resolve(p, write=True)
+            except PolicyError as exc:
+                issues.append(
+                    f"File path 'plan.files[{idx}].path' ({p!r}) is not allowed: {exc.message}"
+                )
+                continue
             fold = p.casefold()
             if fold in folded_paths:
                 issues.append(f"Duplicate/colliding planned path: {p!r}")
@@ -139,15 +150,22 @@ class PlanStore:
 
         # Validate tests
         test_ids: set[str] = set()
-        for tentry in plan["tests"]:
+        for t_idx, tentry in enumerate(plan["tests"]):
             tid = tentry["id"]
             if tid in test_ids:
                 issues.append(f"Duplicate test ID: {tid!r}")
             test_ids.add(tid)
             if not tentry["paths"]:
                 issues.append(f"Test {tid!r} must specify at least one path.")
-            for tp in tentry["paths"]:
-                self._workspace.resolve(tp, write=True)
+            for p_idx, tp in enumerate(tentry["paths"]):
+                try:
+                    self._workspace.resolve(tp, write=True)
+                except PolicyError as exc:
+                    issues.append(
+                        f"File path 'plan.tests[{t_idx}].paths[{p_idx}]' ({tp!r}) "
+                        f"is not allowed: {exc.message}"
+                    )
+                    continue
                 if tp not in file_paths:
                     issues.append(f"Test {tid!r} references undeclared file path {tp!r}.")
 

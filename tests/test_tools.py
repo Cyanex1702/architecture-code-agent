@@ -551,3 +551,23 @@ def test_write_file_optional_expected_sha256_and_conflict_current_hash(
         Phase.GENERATE,
     )
     assert res_null.ok, res_null.data
+
+
+def test_feedback_enum_wording_and_deduplication(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    _ws, reg, _budget = _make_registry(tmp_path, tiny_fixture_paths)
+    bad_plan = copy.deepcopy(_valid_plan_for_tiny())
+    bad_plan["stack"] = 5
+    res = reg.dispatch(
+        ToolCall("c_enum", "submit_plan", json.dumps({"expected_revision": 0, "plan": bad_plan})),
+        Phase.PLAN,
+    )
+    assert not res.ok
+    assert res.code == "INVALID_ARGS"
+    errs = res.data["errors"]
+    stack_entries = [e for e in errs if e["path"] == "plan.stack"]
+    assert len(stack_entries) == 1
+    assert "an one of" not in res.data["message"]
+    assert "an one of" not in stack_entries[0]["problem"]
+    assert "one of [" in stack_entries[0]["expected"] or "one of [" in stack_entries[0]["problem"]

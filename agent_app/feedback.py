@@ -40,6 +40,8 @@ def _json_type_name(value: Any) -> str:
 
 def _article_for(noun: str) -> str:
     low = noun.strip().lower()
+    if low.startswith("one of "):
+        return noun
     if low.startswith(("a", "e", "i", "o", "u")):
         return f"an {noun}"
     return f"a {noun}"
@@ -116,6 +118,7 @@ def format_schema_errors(
 
     formatted: list[dict[str, str]] = []
     seen_keys: set[tuple[str, str]] = set()
+    seen_paths: set[str] = set()
     _ = schema  # schema available on err.schema directly
 
     for err in ordered:
@@ -137,6 +140,8 @@ def format_schema_errors(
                 if sig in seen_keys:
                     continue
                 seen_keys.add(sig)
+                if full_path:
+                    seen_paths.add(full_path)
                 prop_schema = props.get(mkey, {}) if isinstance(props, dict) else {}
                 formatted.append(
                     _clip_entry(
@@ -186,7 +191,11 @@ def format_schema_errors(
         sig = (path_label, problem)
         if sig in seen_keys:
             continue
+        if path_label != "<root>" and path_label in seen_paths:
+            continue
         seen_keys.add(sig)
+        if path_label != "<root>":
+            seen_paths.add(path_label)
         formatted.append(
             _clip_entry(
                 {

@@ -176,6 +176,13 @@ def normalize_tool_args(
 
     if name == "submit_plan":
         _normalize_submit_plan(normalized, plan_revision, notes)
+    elif name == "read_architecture":
+        if "offset" not in normalized or normalized["offset"] is None:
+            normalized["offset"] = 0
+            notes.append("offset: defaulted to 0")
+        if "limit" not in normalized or normalized["limit"] is None:
+            normalized["limit"] = 5
+            notes.append("limit: defaulted to 5")
     elif name == "write_file":
         sha = normalized.get("expected_sha256")
         if isinstance(sha, str) and sha.strip().lower() in {"", "null", "none"}:

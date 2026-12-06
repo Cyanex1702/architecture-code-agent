@@ -40,6 +40,7 @@ def test_default_config_and_provider_presets(tmp_path: Path) -> None:
     assert default_cfg.base_url == "https://api.deepseek.com"
     assert default_cfg.model == REQUIRED_MODEL
     assert is_official_submission_run(default_cfg) is True
+    assert is_official_submission_run(Settings(loop_cap_scale=3.0)) is False
 
     assert preset_base_url("deepseek") == DEEPSEEK_BASE_URL
     assert preset_base_url("ollama") == OLLAMA_BASE_URL
@@ -800,7 +801,8 @@ def test_local_provider_argument_coercion_and_deepseek_strictness(
         ToolCall("c3", "submit_plan", json.dumps({"plan": bad_path_plan})),
         Phase.PLAN,
     )
-    assert res_path.code == "PATH_DENIED"
+    assert res_path.code == "PLAN_INVALID"
+    assert "../escape.md" in res_path.data["message"]
 
     missing_req_plan = copy.deepcopy(_valid_plan_for_tiny())
     missing_req_plan["requirements"] = [missing_req_plan["requirements"][0]]
@@ -1084,6 +1086,61 @@ def test_write_file_string_null_sha_coerced_for_ollama_rejected_for_deepseek(
             json.dumps({"path": "app.py", "content": "x = 1\n", "expected_sha256": "null"}),
         ),
         Phase.GENERATE,
+    )
+    assert not res_ds.ok
+    assert res_ds.code == "INVALID_ARGS"
+
+
+def test_read_architecture_defaults_coerced_for_ollama_rejected_for_deepseek(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    from agent_app.models import Phase, ToolCall
+    from agent_app.plan import PlanStore
+    from agent_app.preprocess import preprocess
+    from agent_app.registry import ToolRegistry
+    from agent_app.workspace import Workspace
+
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+
+    ws_ol = Workspace.create(tmp_path / "ol_ra")
+    reg_ol = ToolRegistry(
+        workspace=ws_ol,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=PlanStore(ws_ol, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="ollama",
+    )
+    res_ol = reg_ol.dispatch(
+        ToolCall("ra1", "read_architecture", json.dumps({"section": "requirements"})),
+        Phase.PLAN,
+    )
+    assert res_ol.ok, res_ol.data
+    assert res_ol.data["offset"] == 0
+    assert any("offset: defaulted to 0" in n for n in res_ol.data.get("coerced", []))
+    assert any("limit: defaulted to 5" in n for n in res_ol.data.get("coerced", []))
+
+    ws_ds = Workspace.create(tmp_path / "ds_ra")
+    reg_ds = ToolRegistry(
+        workspace=ws_ds,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=PlanStore(ws_ds, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="deepseek",
+    )
+    res_ds = reg_ds.dispatch(
+        ToolCall("ra2", "read_architecture", json.dumps({"section": "requirements"})),
+        Phase.PLAN,
     )
     assert not res_ds.ok
     assert res_ds.code == "INVALID_ARGS"

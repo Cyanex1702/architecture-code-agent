@@ -326,3 +326,24 @@ def test_plan_missing_two_mandatory_files_is_deterministic_across_hash_seeds(
         assert "README.md" in out and "Dockerfile" in out
         outputs.append(out)
     assert len(set(outputs)) == 1
+
+
+def test_plan_collects_bad_path_alongside_missing_mandatory_file(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    arch = preprocess(doc_p.read_text(encoding="utf-8"), view_p.read_text(encoding="utf-8"))
+    ws = Workspace.create(tmp_path)
+    store = PlanStore(ws, arch)
+
+    bad = _valid_plan_for_tiny()
+    bad["files"] = [
+        {"path": "../evil.py", "purpose": "Bad escape", "requirement_ids": ["FR-1"]},
+        *[f for f in bad["files"] if f["path"] != "Dockerfile"],
+    ]
+    with pytest.raises(PolicyError) as exc:
+        store.replace(bad, 0)
+    assert exc.value.code == "PLAN_INVALID"
+    assert "../evil.py" in exc.value.message
+    assert "is not allowed" in exc.value.message
+    assert "Dockerfile" in exc.value.message

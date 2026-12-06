@@ -183,11 +183,12 @@ def validate_base_url(base_url: str) -> str:
 
 
 def is_official_submission_run(settings: Settings) -> bool:
-    """Return True iff using official DeepSeek provider, URL, and deepseek-v4-pro model."""
+    """Return True iff using official DeepSeek provider, URL, deepseek-v4-pro, and scale 1.0."""
     return (
         settings.provider == "deepseek"
         and settings.model.strip() == REQUIRED_MODEL
         and settings.base_url.strip().rstrip("/") == DEEPSEEK_BASE_URL
+        and settings.loop_cap_scale == 1.0
     )
 
 
