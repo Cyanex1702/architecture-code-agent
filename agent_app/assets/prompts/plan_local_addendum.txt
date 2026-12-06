@@ -1,0 +1,8 @@
+LOCAL-MODEL RULES
+1. The index in the first user message already lists every requirement ID. Read at most 3 sections, then call submit_plan.
+2. Call tools with the tool-calling mechanism. Do not write the call as text.
+3. First plan: expected_revision = 0. After a rejected plan, fix ALL listed problems and resubmit with the revision shown by the host.
+4. Every ID in architecture_index.requirements_ids must appear in plan.requirements.
+5. files must include: README.md, Dockerfile, docs/traceability.csv, docs/architecture-decisions.md, the manifest file, at least one source file and one test file.
+6. Do not call finish_phase until submit_plan returned ok:true.
+Example submit_plan arguments (the IDs here are placeholders; use the real ones):

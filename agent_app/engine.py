@@ -35,7 +35,7 @@ from .plan import PlanStore
 from .preprocess import preprocess
 from .registry import ToolRegistry
 from .report import write_report
-from .resources import load_prompt
+from .resources import load_plan_prompt, load_prompt
 from .runner import CommandRunner
 from .verify import Verifier, check_artifacts
 from .workspace import Workspace, sha256_bytes
@@ -520,7 +520,7 @@ class AgentEngine:
             )
             self._emit_event("phase", Phase.PLAN, "Planning implementation.")
             plan_ctx = Context(
-                load_prompt("plan"),
+                load_plan_prompt(request.settings.provider),
                 {
                     "phase": Phase.PLAN.value,
                     "architecture_index": arch_idx,

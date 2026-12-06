@@ -24,7 +24,7 @@ architecture-code-agent = "agent_app.cli:main"
 include = ["agent_app*"]
 
 [tool.setuptools.package-data]
-agent_app = ["assets/prompts/*.txt", "assets/schemas/*.json"]
+agent_app = ["assets/prompts/*.txt", "assets/prompts/*.json", "assets/schemas/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -37,6 +37,32 @@ def load_prompt(name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def load_plan_example() -> Json:
+    """Load the worked example submit_plan arguments object."""
+    path = _assets_root() / "prompts" / "plan_example.json"
+    if not path.is_file():
+        raise InputError("RESOURCE_MISSING", f"Missing prompt resource: {path.name}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise InputError("SCHEMA_INVALID", "plan_example.json must be a JSON object.")
+    return data
+
+
+def load_plan_prompt(provider: str = "deepseek") -> str:
+    """Load the PLAN prompt, appending worked example addendum only for non-DeepSeek."""
+    base = load_prompt("plan")
+    if provider == "deepseek":
+        return base
+    root = _assets_root() / "prompts"
+    addendum_path = root / "plan_local_addendum.txt"
+    example_path = root / "plan_example.json"
+    if not addendum_path.is_file() or not example_path.is_file():
+        raise InputError("RESOURCE_MISSING", "Missing non-DeepSeek PLAN addendum/example assets.")
+    addendum = addendum_path.read_text(encoding="utf-8").rstrip()
+    example_text = example_path.read_text(encoding="utf-8").strip()
+    return f"{base.rstrip()}\n\n{addendum}\n{example_text}\n"
+
+
 def load_schema(name: str) -> Json | list[Json]:
     """Load and validate one of the known JSON schemas ('architecture', 'tools')."""
     if name not in KNOWN_SCHEMAS:

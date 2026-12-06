@@ -10,7 +10,10 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from agent_app.errors import InputError
-from agent_app.resources import load_prompt, load_schema
+from agent_app.plan import PlanStore
+from agent_app.preprocess import preprocess
+from agent_app.resources import load_plan_example, load_plan_prompt, load_prompt, load_schema
+from agent_app.workspace import Workspace
 
 
 def test_load_prompts_and_schemas_independent_of_cwd(
@@ -58,3 +61,39 @@ def test_tiny_fixture_present(tiny_fixture_paths: tuple[Path, Path]) -> None:
     assert doc_path.is_file()
     assert views_path.is_file()
     assert "@startuml" in views_path.read_text(encoding="utf-8")
+
+
+def test_plan_example_is_valid_and_deepseek_prompt_hash_unchanged(tmp_path: Path) -> None:
+    # 1. Golden DeepSeek PLAN prompt stays byte-identical to v5
+    ds_prompt = load_plan_prompt("deepseek")
+    assert ds_prompt == load_prompt("plan")
+    assert (
+        hashlib.sha256(ds_prompt.encode("utf-8")).hexdigest()
+        == "50c76603019524d895792f5f145ab77841570825fb057e6e1c32ce1a9364f92b"
+    )
+
+    # 2. Ollama prompt contains LOCAL-MODEL RULES + worked example
+    ollama_prompt = load_plan_prompt("ollama")
+    assert "LOCAL-MODEL RULES" in ollama_prompt
+    assert '"expected_revision": 0' in ollama_prompt
+
+    # 3. Worked example validates against submit_plan schema AND PlanStore.replace
+    ex = load_plan_example()
+    tools = load_schema("tools")
+    submit_schema = next(
+        t["function"]["parameters"] for t in tools if t["function"]["name"] == "submit_plan"
+    )
+    Draft202012Validator(submit_schema).validate(ex)
+
+    doc_text = (
+        "# Example Spec\n"
+        "REQ-1: Serve core endpoint.\n"
+        "REQ-2: External cloud gateway integration.\n"
+        "line 3\nline 4\nline 5\n"
+    )
+    views_text = "# Views\n```plantuml\n@startuml\n[App] --> [DB]\n@enduml\n```\n"
+    arch = preprocess(doc_text, views_text)
+    ws = Workspace.create(tmp_path)
+    store = PlanStore(ws, arch)
+    stored = store.replace(ex["plan"], ex["expected_revision"])
+    assert stored["revision"] == 1

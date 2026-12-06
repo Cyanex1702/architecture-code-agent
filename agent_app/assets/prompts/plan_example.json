@@ -1,0 +1,63 @@
+{
+  "expected_revision": 0,
+  "plan": {
+    "project_name": "example-service",
+    "stack": "python",
+    "rationale": "Minimal Python service implementing core requirement REQ-1 cleanly.",
+    "manifest_path": "requirements.txt",
+    "files": [
+      {"path": "README.md", "purpose": "Run and test guide", "requirement_ids": ["REQ-1"]},
+      {"path": "Dockerfile", "purpose": "Container image", "requirement_ids": ["REQ-1"]},
+      {"path": "requirements.txt", "purpose": "Python dependencies", "requirement_ids": ["REQ-1"]},
+      {"path": "docs/traceability.csv", "purpose": "Requirement traceability matrix", "requirement_ids": ["REQ-1", "REQ-2"]},
+      {"path": "docs/architecture-decisions.md", "purpose": "Architecture decisions log", "requirement_ids": ["REQ-1", "REQ-2"]},
+      {"path": "src/app.py", "purpose": "Core service module", "requirement_ids": ["REQ-1"]},
+      {"path": "tests/test_app.py", "purpose": "Unit tests for REQ-1", "requirement_ids": ["REQ-1"]}
+    ],
+    "requirements": [
+      {
+        "id": "REQ-1",
+        "status": "implement",
+        "paths": ["src/app.py"],
+        "test_ids": ["T-1"],
+        "rationale": "Implemented locally in Python module."
+      },
+      {
+        "id": "REQ-2",
+        "status": "defer",
+        "paths": [],
+        "test_ids": [],
+        "rationale": "Deferred in local MVP because external cloud gateway is unavailable offline."
+      }
+    ],
+    "decisions": [
+      {
+        "id": "DEC-1",
+        "decision": "Use Python stdlib and pytest for local MVP.",
+        "source_refs": [{"source_id": "documentation", "start_line": 1, "end_line": 5}],
+        "alternative": "Node.js + Express",
+        "impact": "Minimal dependencies and fast local test execution."
+      }
+    ],
+    "tests": [
+      {"id": "T-1", "description": "Verify REQ-1 behavior and error handling", "paths": ["tests/test_app.py"]}
+    ],
+    "todos": [
+      {
+        "id": "TODO-1",
+        "description": "Implement src/app.py and required documentation files",
+        "depends_on": [],
+        "status": "pending",
+        "evidence": []
+      },
+      {
+        "id": "TODO-2",
+        "description": "Write tests in tests/test_app.py covering REQ-1",
+        "depends_on": ["TODO-1"],
+        "status": "pending",
+        "evidence": []
+      }
+    ],
+    "verification_recipes": ["PY_INSTALL", "PY_TEST"]
+  }
+}
