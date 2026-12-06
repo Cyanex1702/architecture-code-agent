@@ -1,0 +1,8 @@
+LOCAL-MODEL RULES (GENERATE)
+1. The plan is already approved. Do NOT call submit_plan during GENERATE.
+2. Create every missing file from plan.files using write_file. For a NEW file, omit expected_sha256 completely (do not pass the string "null").
+3. Only pass expected_sha256 when overwriting an existing file (use the sha256 from read_file or the current_sha256 returned by FILE_EXISTS).
+4. Mark completed todos with update_todo, then call finish_phase alone with {"phase":"GENERATE","summary":"<one line>","blockers":[]}.
+
+Example new-file write_file arguments (no expected_sha256 needed):
+{"path": "src/app.py", "content": "def add(a: int, b: int) -> int:\n    return a + b\n"}

@@ -117,14 +117,18 @@ def test_atomic_write_crlf_lf_stale_hash_secret_and_size_caps(tmp_path: Path) ->
     sha1 = ws.atomic_write("README.md", "# Title\r\nBody\r\n", create_only=True)
     assert (ws.project / "README.md").read_bytes() == b"# Title\nBody\n"
 
-    # Existing file requires matching expected_sha256
+    # Existing file requires matching expected_sha256 and surfaces current_sha256
     with pytest.raises(PolicyError) as exc1:
         ws.atomic_write("README.md", "# New\n", expected_sha256=None)
     assert exc1.value.code == "FILE_EXISTS"
+    assert exc1.value.details.get("current_sha256") == sha1
+    assert sha1 in exc1.value.message
 
     with pytest.raises(PolicyError) as exc2:
         ws.atomic_write("README.md", "# New\n", expected_sha256="0" * 64)
     assert exc2.value.code == "STALE_HASH"
+    assert exc2.value.details.get("current_sha256") == sha1
+    assert sha1 in exc2.value.message
 
     sha2 = ws.atomic_write("README.md", "# Updated\n", expected_sha256=sha1)
     assert sha2 != sha1

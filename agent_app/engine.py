@@ -38,7 +38,7 @@ from .plan import PlanStore
 from .preprocess import preprocess
 from .registry import ToolRegistry
 from .report import write_report
-from .resources import load_plan_prompt, load_prompt
+from .resources import load_generate_prompt, load_plan_prompt, load_prompt
 from .runner import CommandRunner
 from .verify import Verifier, check_artifacts
 from .workspace import Workspace, sha256_bytes
@@ -725,7 +725,7 @@ class AgentEngine:
             )
             self._emit_event("phase", Phase.GENERATE, "Generating project source, tests, and docs.")
             gen_ctx = Context(
-                load_prompt("generate"),
+                load_generate_prompt(request.settings.provider),
                 {
                     "phase": Phase.GENERATE.value,
                     "architecture_index": arch_idx,

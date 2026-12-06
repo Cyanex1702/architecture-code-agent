@@ -485,3 +485,69 @@ def test_submit_plan_refused_outside_plan_with_next_missing_file(
     assert not res_ver.ok
     assert res_ver.code == "PHASE_DENIED"
     assert "The plan is already approved. You are in VERIFY." in res_ver.data["message"]
+
+
+def test_write_file_optional_expected_sha256_and_conflict_current_hash(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    _ws, reg, _budget = _make_registry(tmp_path, tiny_fixture_paths)
+
+    # 1. Create new file omitting expected_sha256 completely -> OK
+    res_new = reg.dispatch(
+        ToolCall("w1", "write_file", json.dumps({"path": "src/app.py", "content": "x = 1\n"})),
+        Phase.GENERATE,
+    )
+    assert res_new.ok, res_new.data
+    sha1 = res_new.data["sha256"]
+
+    # 2. Overwrite existing without hash -> FILE_EXISTS with current_sha256, then retry succeeds
+    res_exists = reg.dispatch(
+        ToolCall("w2", "write_file", json.dumps({"path": "src/app.py", "content": "x = 2\n"})),
+        Phase.GENERATE,
+    )
+    assert not res_exists.ok
+    assert res_exists.code == "FILE_EXISTS"
+    assert res_exists.data["current_sha256"] == sha1
+    assert sha1 in res_exists.data["message"]
+
+    res_retry = reg.dispatch(
+        ToolCall(
+            "w3",
+            "write_file",
+            json.dumps(
+                {
+                    "path": "src/app.py",
+                    "content": "x = 2\n",
+                    "expected_sha256": res_exists.data["current_sha256"],
+                }
+            ),
+        ),
+        Phase.GENERATE,
+    )
+    assert res_retry.ok, res_retry.data
+    sha2 = res_retry.data["sha256"]
+
+    # 3. Overwrite with wrong hash -> STALE_HASH with current_sha256
+    res_stale = reg.dispatch(
+        ToolCall(
+            "w4",
+            "write_file",
+            json.dumps({"path": "src/app.py", "content": "x = 3\n", "expected_sha256": "0" * 64}),
+        ),
+        Phase.GENERATE,
+    )
+    assert not res_stale.ok
+    assert res_stale.code == "STALE_HASH"
+    assert res_stale.data["current_sha256"] == sha2
+    assert sha2 in res_stale.data["message"]
+
+    # 4. Null expected_sha256 still works for another new file
+    res_null = reg.dispatch(
+        ToolCall(
+            "w5",
+            "write_file",
+            json.dumps({"path": "README.md", "content": "# Hi\n", "expected_sha256": None}),
+        ),
+        Phase.GENERATE,
+    )
+    assert res_null.ok, res_null.data

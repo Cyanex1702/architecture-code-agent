@@ -156,7 +156,7 @@
     "type": "function",
     "function": {
       "name": "write_file",
-      "description": "Create with null expected hash; replace only with matching hash.",
+      "description": "Create a new file (omit expected_sha256 or pass null) or replace an existing file (pass its current expected_sha256).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -175,13 +175,13 @@
               "string",
               "null"
             ],
-            "pattern": "^[a-f0-9]{64}$"
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Omit or pass null when creating a new file; pass the existing file's current SHA256 when overwriting."
           }
         },
         "required": [
           "path",
-          "content",
-          "expected_sha256"
+          "content"
         ],
         "additionalProperties": false
       }

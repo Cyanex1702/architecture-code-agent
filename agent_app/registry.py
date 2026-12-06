@@ -394,7 +394,7 @@ class ToolRegistry:
                 self._workspace,
                 args["path"],
                 args["content"],
-                args["expected_sha256"],
+                args.get("expected_sha256"),
             )
         if name == "edit_file":
             return edit_file(

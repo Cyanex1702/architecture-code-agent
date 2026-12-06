@@ -63,6 +63,18 @@ def load_plan_prompt(provider: str = "deepseek") -> str:
     return f"{base.rstrip()}\n\n{addendum}\n{example_text}\n"
 
 
+def load_generate_prompt(provider: str = "deepseek") -> str:
+    """Load the GENERATE prompt, appending local write_file guidance only for non-DeepSeek."""
+    base = load_prompt("generate")
+    if provider == "deepseek":
+        return base
+    addendum_path = _assets_root() / "prompts" / "generate_local_addendum.txt"
+    if not addendum_path.is_file():
+        raise InputError("RESOURCE_MISSING", "Missing non-DeepSeek GENERATE addendum asset.")
+    addendum = addendum_path.read_text(encoding="utf-8").rstrip()
+    return f"{base.rstrip()}\n\n{addendum}\n"
+
+
 def load_schema(name: str) -> Json | list[Json]:
     """Load and validate one of the known JSON schemas ('architecture', 'tools')."""
     if name not in KNOWN_SCHEMAS:

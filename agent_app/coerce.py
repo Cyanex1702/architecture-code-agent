@@ -176,6 +176,11 @@ def normalize_tool_args(
 
     if name == "submit_plan":
         _normalize_submit_plan(normalized, plan_revision, notes)
+    elif name == "write_file":
+        sha = normalized.get("expected_sha256")
+        if isinstance(sha, str) and sha.strip().lower() in {"", "null", "none"}:
+            normalized["expected_sha256"] = None
+            notes.append(f"expected_sha256: coerced {sha!r} to null")
     elif name == "update_todo":
         _coerce_revision(normalized, plan_revision, notes)
         st = normalized.get("status")

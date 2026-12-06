@@ -366,15 +366,21 @@ class Workspace:
         if exists:
             if target.is_dir():
                 raise PolicyError("PATH_DENIED", f"Target is an existing directory: {relative!r}")
-            if create_only or expected_sha256 is None:
-                raise PolicyError("FILE_EXISTS", f"File already exists: {relative!r}")
             current_bytes = target.read_bytes()
             current_sha = sha256_bytes(current_bytes)
+            if create_only or expected_sha256 is None:
+                raise PolicyError(
+                    "FILE_EXISTS",
+                    f"File already exists: {relative!r} (current_sha256={current_sha}). "
+                    f"Pass expected_sha256={current_sha!r} to overwrite.",
+                    details={"current_sha256": current_sha},
+                )
             if current_sha != expected_sha256:
                 raise PolicyError(
                     "STALE_HASH",
                     f"SHA256 mismatch for {relative!r}: "
                     f"expected {expected_sha256}, got {current_sha}",
+                    details={"current_sha256": current_sha},
                 )
         else:
             if expected_sha256 is not None:

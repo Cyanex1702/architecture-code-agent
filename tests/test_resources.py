@@ -12,7 +12,13 @@ from jsonschema import Draft202012Validator
 from agent_app.errors import InputError
 from agent_app.plan import PlanStore
 from agent_app.preprocess import preprocess
-from agent_app.resources import load_plan_example, load_plan_prompt, load_prompt, load_schema
+from agent_app.resources import (
+    load_generate_prompt,
+    load_plan_example,
+    load_plan_prompt,
+    load_prompt,
+    load_schema,
+)
 from agent_app.workspace import Workspace
 
 
@@ -97,3 +103,20 @@ def test_plan_example_is_valid_and_deepseek_prompt_hash_unchanged(tmp_path: Path
     store = PlanStore(ws, arch)
     stored = store.replace(ex["plan"], ex["expected_revision"])
     assert stored["revision"] == 1
+
+
+def test_generate_prompt_local_example_and_deepseek_unchanged() -> None:
+    import json
+
+    assert load_generate_prompt("deepseek") == load_prompt("generate")
+    ollama_gen = load_generate_prompt("ollama")
+    assert "LOCAL-MODEL RULES (GENERATE)" in ollama_gen
+    assert "write_file" in ollama_gen
+    example_line = [ln for ln in ollama_gen.splitlines() if ln.strip().startswith('{"path":')][0]
+    example_args = json.loads(example_line)
+    assert "expected_sha256" not in example_args
+    tools = load_schema("tools")
+    wf_schema = next(
+        t["function"]["parameters"] for t in tools if t["function"]["name"] == "write_file"
+    )
+    Draft202012Validator(wf_schema).validate(example_args)

@@ -1026,3 +1026,64 @@ def test_text_tool_call_trailing_tags_and_stray_closers() -> None:
     assert turn_words.calls == []
     assert turn_words.had_prose_tool_call is True
     assert turn_words.prose_trailing_snippet == "That is my plan."
+
+
+def test_write_file_string_null_sha_coerced_for_ollama_rejected_for_deepseek(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    from agent_app.models import Phase, ToolCall
+    from agent_app.plan import PlanStore
+    from agent_app.preprocess import preprocess
+    from agent_app.registry import ToolRegistry
+    from agent_app.workspace import Workspace
+
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+
+    ws_ol = Workspace.create(tmp_path / "ol_null")
+    reg_ol = ToolRegistry(
+        workspace=ws_ol,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=PlanStore(ws_ol, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="ollama",
+    )
+    res_ol = reg_ol.dispatch(
+        ToolCall(
+            "wn1",
+            "write_file",
+            json.dumps({"path": "app.py", "content": "x = 1\n", "expected_sha256": "null"}),
+        ),
+        Phase.GENERATE,
+    )
+    assert res_ol.ok, res_ol.data
+    assert any("expected_sha256" in n for n in res_ol.data.get("coerced", []))
+
+    ws_ds = Workspace.create(tmp_path / "ds_null")
+    reg_ds = ToolRegistry(
+        workspace=ws_ds,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=PlanStore(ws_ds, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="deepseek",
+    )
+    res_ds = reg_ds.dispatch(
+        ToolCall(
+            "wn2",
+            "write_file",
+            json.dumps({"path": "app.py", "content": "x = 1\n", "expected_sha256": "null"}),
+        ),
+        Phase.GENERATE,
+    )
+    assert not res_ds.ok
+    assert res_ds.code == "INVALID_ARGS"
