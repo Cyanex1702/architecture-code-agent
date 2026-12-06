@@ -2125,3 +2125,82 @@ def test_generate_text_turn_names_next_missing_file_and_write_shape(
     assert '"path": "Dockerfile"' in hint
     assert '"content"' in hint
     assert "omit expected_sha256" in hint
+
+
+def test_prose_trailing_text_hint_quotes_leftover_snippet(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    plan_payload = _valid_plan_for_tiny()
+    bad_call_with_prose = (
+        json.dumps(
+            {"name": "submit_plan", "arguments": {"expected_revision": 0, "plan": plan_payload}}
+        )
+        + " That is my plan."
+    )
+    from agent_app.llm import _parse_response
+
+    parsed_bad = _parse_response(
+        type(
+            "Resp",
+            (),
+            {
+                "choices": [
+                    type(
+                        "Choice",
+                        (),
+                        {
+                            "finish_reason": "stop",
+                            "message": type(
+                                "Msg", (), {"content": bad_call_with_prose, "tool_calls": []}
+                            )(),
+                        },
+                    )()
+                ],
+                "usage": None,
+            },
+        )(),
+        provider="ollama",
+        allowed_tools={"submit_plan", "finish_phase"},
+    )
+    assert parsed_bad.calls == []
+    assert parsed_bad.had_prose_tool_call is True
+
+    scripted = _ScriptedClient(
+        [
+            parsed_bad,
+            ModelTurn(
+                None,
+                [_tc("sp1", "submit_plan", {"expected_revision": 0, "plan": plan_payload})],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+            ModelTurn(
+                None,
+                [_tc("fp1", "finish_phase", {"phase": "PLAN", "summary": "ok", "blockers": []})],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+        ]
+    )
+    engine = AgentEngine(
+        lambda *_a: scripted,
+        lambda _e: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    # Run finishes PLAN cleanly and halts in GENERATE once scripted turns exhaust
+    res = engine.run(
+        RunRequest(
+            doc_p,
+            view_p,
+            tmp_path / "trailing_hint",
+            Settings(provider="ollama", model="qwen2.5-coder:7b"),
+        ),
+        "ollama",
+        threading.Event(),
+    )
+    assert res.status in (RunStatus.FAILED, RunStatus.PARTIAL)
+    req2_notes = [m["content"] for m in scripted.recorded_messages[1] if m["role"] == "user"]
+    assert "extra text after it: 'That is my plan.'" in req2_notes[-1]
+    assert "Send only the JSON." in req2_notes[-1]

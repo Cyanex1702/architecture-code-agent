@@ -122,19 +122,43 @@ MAX_TEXT_EXTRACTED_CALLS = 4
 _TAG_OR_FENCE_TOKENS = (
     "<tool_call>",
     "</tool_call>",
+    "<tool_response>",
+    "</tool_response>",
+    "<tool_result>",
+    "</tool_result>",
     "<|python_tag|>",
+    "<|im_end|>",
+    "<|im_start|>",
+    "<|eot_id|>",
+    "<|endoftext|>",
     "```json",
     "```python",
     "```",
 )
+_MAX_STRAY_TRAILING_CLOSERS = 3
 
 
-def _is_tag_or_fence_only(text: str) -> bool:
+def _strip_tags_and_fences(text: str) -> str:
     cleaned = text
     for tok in _TAG_OR_FENCE_TOKENS:
         cleaned = cleaned.replace(tok, " ")
-    cleaned = cleaned.replace(";", " ").replace(",", " ")
-    return not cleaned.strip()
+    return cleaned.replace(";", " ").replace(",", " ").strip()
+
+
+def _is_tag_or_fence_only(text: str) -> bool:
+    return not _strip_tags_and_fences(text)
+
+
+def _check_trailing_junk(text: str) -> tuple[bool, str | None]:
+    """Allow tags/fences, whitespace, and up to 3 stray closing brackets after a call."""
+    cleaned = _strip_tags_and_fences(text)
+    compact = "".join(cleaned.split())
+    if not compact:
+        return True, None
+    if len(compact) <= _MAX_STRAY_TRAILING_CLOSERS and all(ch in "}])" for ch in compact):
+        return True, None
+    snippet = " ".join(cleaned.split())[:40]
+    return False, snippet
 
 
 def _coerce_dict_args_str(raw_args: Any) -> str | None:
@@ -216,7 +240,7 @@ def _extract_text_tool_calls(
     allowed_tools: set[str],
     *,
     plan_revision: int = 0,
-) -> tuple[list[ToolCall], bool]:
+) -> tuple[list[ToolCall], bool, str | None]:
     """Extract JSON tool-call objects from assistant text, refusing prose-wrapped calls."""
     decoder = json.JSONDecoder()
     spans: list[tuple[int, int, list[ToolCall]]] = []
@@ -246,11 +270,12 @@ def _extract_text_tool_calls(
             spans.append((idx, end, extracted))
 
     if not spans:
-        return [], False
+        return [], False, None
 
     last_end = spans[-1][1]
-    if not _is_tag_or_fence_only(content[last_end:]):
-        return [], True
+    ok_trail, trailing_snippet = _check_trailing_junk(content[last_end:])
+    if not ok_trail:
+        return [], True, trailing_snippet
 
     # If multiple JSON blocks have prose between them, keep only trailing contiguous block(s)
     collected: list[ToolCall] = []
@@ -262,7 +287,7 @@ def _extract_text_tool_calls(
             collected.extend(chunk_calls)
         prev_end = end
 
-    return collected[:MAX_TEXT_EXTRACTED_CALLS], False
+    return collected[:MAX_TEXT_EXTRACTED_CALLS], False, None
 
 
 def _parse_response(
@@ -318,6 +343,7 @@ def _parse_response(
         )
 
     had_prose = False
+    trailing_snippet: str | None = None
     if (
         provider != "deepseek"
         and not calls
@@ -325,7 +351,7 @@ def _parse_response(
         and isinstance(content, str)
         and content.strip()
     ):
-        extracted, had_prose = _extract_text_tool_calls(
+        extracted, had_prose, trailing_snippet = _extract_text_tool_calls(
             content,
             allowed_tools,
             plan_revision=plan_revision,
@@ -343,6 +369,7 @@ def _parse_response(
         usage=usage,
         reasoning_content=None,
         had_prose_tool_call=had_prose,
+        prose_trailing_snippet=trailing_snippet,
     )
 
 

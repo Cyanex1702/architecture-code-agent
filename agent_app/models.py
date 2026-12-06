@@ -116,6 +116,7 @@ class ModelTurn:
     usage: Usage | None
     reasoning_content: str | None = None
     had_prose_tool_call: bool = False
+    prose_trailing_snippet: str | None = None
 
 
 @dataclass(slots=True)

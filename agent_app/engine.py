@@ -324,10 +324,17 @@ class AgentEngine:
                 missing = self._check_phase_gate(phase)
                 if budget._settings.provider != "deepseek":
                     if getattr(turn, "had_prose_tool_call", False):
-                        hint = (
-                            "I found a tool call inside prose. Send it as the whole reply "
-                            "or use real tool calling."
-                        )
+                        snippet = getattr(turn, "prose_trailing_snippet", None)
+                        if snippet:
+                            hint = (
+                                "I found a tool call, but there is extra text after it: "
+                                f"'{snippet}'. Send only the JSON."
+                            )
+                        else:
+                            hint = (
+                                "I found a tool call inside prose. Send it as the whole reply "
+                                "or use real tool calling."
+                            )
                     elif phase == Phase.PLAN:
                         if (self._plan_store.get() or {}).get("plan") is not None and not missing:
                             hint = (

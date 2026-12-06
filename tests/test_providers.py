@@ -969,3 +969,60 @@ def test_submit_plan_next_step_only_for_non_deepseek(
     assert res_ds.ok
     assert res_ds.data == {"revision": 1}
     assert "next_step" not in res_ds.data
+
+
+def test_text_tool_call_trailing_tags_and_stray_closers() -> None:
+    allowed = {"read_architecture", "submit_plan", "write_file"}
+    base_call = json.dumps({"name": "read_architecture", "arguments": {"section": "views"}})
+    plan_call = (
+        '{"name":"submit_plan","arguments":'
+        + json.dumps({"expected_revision": 0, "plan": _valid_plan_for_tiny()})
+        + "}"
+    )
+
+    accepted_cases = [
+        ("trailing_tool_response_tag", base_call + "\n</tool_response>", "read_architecture"),
+        ("trailing_im_end_tag", base_call + "<|im_end|>", "read_architecture"),
+        ("trailing_tool_result_tag", base_call + "\n</tool_result>", "read_architecture"),
+        ("one_stray_brace", base_call + "}", "read_architecture"),
+        ("three_stray_closers", base_call + "})]", "read_architecture"),
+        ("run2_extra_brace_plan", plan_call + "}", "submit_plan"),
+    ]
+    for label, text, exp_name in accepted_cases:
+        turn = _parse_response(
+            _make_text_choice_response(text),
+            provider="ollama",
+            allowed_tools=allowed,
+        )
+        assert len(turn.calls) == 1, label
+        assert turn.calls[0].name == exp_name, label
+        assert turn.had_prose_tool_call is False
+
+        # DeepSeek still extracts nothing
+        turn_ds = _parse_response(
+            _make_text_choice_response(text),
+            provider="deepseek",
+            allowed_tools=allowed,
+        )
+        assert turn_ds.calls == [], label
+        assert turn_ds.had_prose_tool_call is False
+
+    # Four stray closing chars -> refused as prose
+    turn_four = _parse_response(
+        _make_text_choice_response(base_call + "}}}}"),
+        provider="ollama",
+        allowed_tools=allowed,
+    )
+    assert turn_four.calls == []
+    assert turn_four.had_prose_tool_call is True
+    assert turn_four.prose_trailing_snippet == "}}}}"
+
+    # Real words after JSON -> refused as prose with snippet
+    turn_words = _parse_response(
+        _make_text_choice_response(base_call + " That is my plan."),
+        provider="ollama",
+        allowed_tools=allowed,
+    )
+    assert turn_words.calls == []
+    assert turn_words.had_prose_tool_call is True
+    assert turn_words.prose_trailing_snippet == "That is my plan."
