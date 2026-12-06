@@ -116,6 +116,44 @@ class AgentEngine:
         self._seen_call_ids: set[str] = set()
         self._allow_execution_active: bool = False
         self._emit_fn: Emit = emit
+        self._redactor: Redactor = Redactor([])
+        self._tool_rejections: list[Json] = []
+
+    def _emit_tool_result(
+        self,
+        phase: Phase,
+        tool_name: str,
+        res: ToolResult,
+        turn_num: int,
+    ) -> None:
+        if res.ok:
+            self._emit_event(
+                "tool_result",
+                phase,
+                f"{tool_name} -> {res.code}",
+                {"tool": tool_name, "ok": True, "code": res.code},
+            )
+            return
+        raw_msg = str(res.data.get("message", "") or "")
+        clean_msg = self._redactor.clean_str(raw_msg)[:300]
+        self._tool_rejections.append(
+            {
+                "turn": turn_num,
+                "phase": phase.value,
+                "tool": tool_name,
+                "code": res.code,
+                "message": clean_msg,
+            }
+        )
+        msg_line = (
+            f"{tool_name} -> {res.code}: {clean_msg}" if clean_msg else f"{tool_name} -> {res.code}"
+        )
+        self._emit_event(
+            "tool_result",
+            phase,
+            msg_line,
+            {"tool": tool_name, "ok": False, "code": res.code, "message": clean_msg},
+        )
 
     def _emit_event(self, kind: str, phase: Phase, message: str, data: Json | None = None) -> None:
         self._emit_fn(
@@ -320,14 +358,11 @@ class AgentEngine:
                         "INVALID_BATCH",
                         {"message": ("finish_phase must be the only tool call in its response.")},
                     )
-                    last_rejection_msg = str(res.data.get("message", ""))[:300]
+                    last_rejection_msg = self._redactor.clean_str(str(res.data.get("message", "")))[
+                        :300
+                    ]
                     results.append(res)
-                    self._emit_event(
-                        "tool_result",
-                        phase,
-                        f"{call.name} -> {res.code}",
-                        {"tool": call.name, "ok": res.ok, "code": res.code},
-                    )
+                    self._emit_tool_result(phase, call.name, res, _step)
                     continue
                 res = registry.dispatch(call, phase)
                 if len(turn.calls) == 1 and call.name == "finish_phase" and res.ok:
@@ -370,14 +405,9 @@ class AgentEngine:
                     else:
                         accepted_candidate = registry.completion_candidate()
                 if not res.ok and isinstance(res.data.get("message"), str):
-                    last_rejection_msg = res.data["message"][:300]
+                    last_rejection_msg = self._redactor.clean_str(res.data["message"])[:300]
                 results.append(res)
-                self._emit_event(
-                    "tool_result",
-                    phase,
-                    f"{call.name} -> {res.code}",
-                    {"tool": call.name, "ok": res.ok, "code": res.code},
-                )
+                self._emit_tool_result(phase, call.name, res, _step)
 
             context.append_turn(turn, results)
 
@@ -458,6 +488,8 @@ class AgentEngine:
             else ([key] if key else [])
         )
         redactor = Redactor(secrets)
+        self._redactor = redactor
+        self._tool_rejections = []
         official = is_official_submission_run(request.settings)
         clean_url = sanitize_base_url_for_log(request.settings.base_url)
         self._seen_call_ids = set()
@@ -735,6 +767,7 @@ class AgentEngine:
                     settings_summary=settings_summary,
                     phase_timeline=phase_timeline,
                     redactor=redactor,
+                    tool_rejections=self._tool_rejections[-8:],
                 )
             except Exception as exc:
                 report_error = f"REPORT_FAILED: {exc}"

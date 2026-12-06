@@ -64,6 +64,7 @@ def write_report(
     settings_summary: Json | None = None,
     phase_timeline: list[Json] | None = None,
     redactor: Redactor | None = None,
+    tool_rejections: list[Json] | None = None,
 ) -> Path:
     """Atomically write manifest.json, verification.json, and host-owned RUN_REPORT.md."""
     scrub = redactor or Redactor()
@@ -187,6 +188,17 @@ def write_report(
         lines.extend(["", "## Remaining Blockers & Gaps"])
         for b in blockers:
             lines.append(f"- {scrub.clean_str(str(b))}")
+
+    lines.extend(["", "## Last tool rejections"])
+    if tool_rejections:
+        for rej in tool_rejections[-8:]:
+            msg_clean = scrub.clean_str(str(rej.get("message", "") or ""))[:300]
+            lines.append(
+                f"- Turn {rej.get('turn', '?')} [{rej.get('phase', '')}] "
+                f"`{rej.get('tool', '')}` -> `{rej.get('code', '')}`: {msg_clean}"
+            )
+    else:
+        lines.append("- None.")
 
     lines.extend(
         [

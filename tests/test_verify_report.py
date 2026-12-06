@@ -256,3 +256,73 @@ def test_verify_rejects_stub_source_noop_test_and_other_stack(
         )
     )
     assert v2.is_success() is True
+
+
+def test_tool_rejections_logged_in_events_and_run_report_with_redaction(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    import json
+    import threading
+
+    from agent_app.engine import AgentEngine
+    from agent_app.models import ModelTurn, RunRequest, Settings, ToolCall, Usage
+    from tests.test_engine import _ScriptedRunner
+
+    doc_p, view_p = tiny_fixture_paths
+    fake_secret = "sk-planted-leak-9876543210abcdef"
+    bad_plan = _valid_plan_for_tiny()
+    # Plant fake key inside an invalid requirement_ids reference echoed by PLAN_INVALID
+    bad_plan["requirements"] = [bad_plan["requirements"][0]]
+    bad_plan["files"][0]["requirement_ids"] = [f"UNKNOWN_{fake_secret}"]
+
+    turns = [
+        ModelTurn(
+            None,
+            [
+                ToolCall(
+                    id="bad_sp",
+                    name="submit_plan",
+                    arguments=json.dumps({"expected_revision": 0, "plan": bad_plan}),
+                )
+            ],
+            "tool_calls",
+            Usage(20, 10, 0),
+        ),
+        ModelTurn("no tools 1", [], "stop", Usage(5, 5, 0)),
+        ModelTurn("no tools 2", [], "stop", Usage(5, 5, 0)),
+    ]
+
+    class _Client:
+        def complete(self, _messages, _tools, _max_tokens, _cancel, **_kw):
+            return turns.pop(0)
+
+    engine = AgentEngine(
+        lambda *_a: _Client(),
+        lambda _ev: None,
+        lambda _r: False,
+        runner_factory=_ScriptedRunner,
+    )
+    res = engine.run(
+        RunRequest(doc_p, view_p, tmp_path, Settings()),
+        fake_secret,
+        threading.Event(),
+    )
+    assert res.status == RunStatus.FAILED
+    assert res.root is not None
+
+    events_txt = (res.root / ".agent" / "events.jsonl").read_text(encoding="utf-8")
+    assert fake_secret not in events_txt
+    tool_events = [
+        json.loads(line)
+        for line in events_txt.splitlines()
+        if json.loads(line).get("kind") == "tool_result"
+    ]
+    assert len(tool_events) == 1
+    assert tool_events[0]["data"]["ok"] is False
+    assert tool_events[0]["data"]["code"] in ("INVALID_ARGS", "PLAN_INVALID")
+    assert tool_events[0]["data"]["message"]
+
+    report_txt = (res.root / "RUN_REPORT.md").read_text(encoding="utf-8")
+    assert fake_secret not in report_txt
+    assert "## Last tool rejections" in report_txt
+    assert "submit_plan" in report_txt
