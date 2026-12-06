@@ -376,7 +376,15 @@ class ToolRegistry:
             )
         if name == "submit_plan":
             stored = self._plan.replace(args["plan"], args["expected_revision"])
-            return ToolResult(True, "OK", {"revision": stored["revision"]})
+            data: Json = {"revision": stored["revision"]}
+            if self._provider != "deepseek":
+                data["next_step"] = (
+                    f"Plan accepted (revision {stored['revision']}). "
+                    "Now call finish_phase alone with "
+                    '{"phase":"PLAN","summary":"<one line>","blockers":[]}. '
+                    "Do not call submit_plan again."
+                )
+            return ToolResult(True, "OK", data)
         if name == "update_todo":
             updated = self._plan.update_todo(
                 args["todo_id"],

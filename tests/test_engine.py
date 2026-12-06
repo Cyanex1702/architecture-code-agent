@@ -1812,3 +1812,149 @@ def test_loop_cap_scale_refused_finish_streak_and_alternating_empty_turns(
     )
     assert r4.status == RunStatus.FAILED
     assert "2 consecutive turns with no tool calls" in r4.reason
+
+
+def test_plan_accepted_text_turn_hints_finish_phase(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    plan_payload = _valid_plan_for_tiny()
+    events: list = []
+    client = _ScriptedClient(
+        [
+            ModelTurn(
+                None,
+                [_tc("sp1", "submit_plan", {"expected_revision": 0, "plan": plan_payload})],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+            ModelTurn(
+                '<tool_response>{"ok":true,"code":"OK","data":{"revision":1}}</tool_response>',
+                [],
+                "stop",
+                Usage(10, 10, 0),
+            ),
+            ModelTurn(
+                None,
+                [
+                    _tc(
+                        "fp1",
+                        "finish_phase",
+                        {"phase": "PLAN", "summary": "plan ready", "blockers": []},
+                    )
+                ],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+            # Complete remaining phases so run exits cleanly
+            *[
+                ModelTurn(
+                    None,
+                    [
+                        _tc(
+                            f"wf_{i}",
+                            "write_file",
+                            {"path": p, "content": c, "expected_sha256": None},
+                        )
+                    ],
+                    "tool_calls",
+                    Usage(20, 20, 0),
+                )
+                for i, (p, c) in enumerate(
+                    [
+                        ("README.md", "# T\nRun: app.py\nTest: pytest\n"),
+                        ("Dockerfile", "FROM python:3.11-slim\n"),
+                        ("requirements.txt", "pytest\n"),
+                        ("app.py", "def add(a, b):\n    return a + b\n"),
+                        ("tests/test_app.py", "from app import add\nassert add(1, 2) == 3\n"),
+                        ("docs/traceability.csv", "ID,Files\nFR-1,app.py\nASR-1,app.py\n"),
+                        ("docs/architecture-decisions.md", "# Decisions\nClean.\n"),
+                    ]
+                )
+            ],
+            ModelTurn(
+                None,
+                [
+                    _tc(
+                        "ut1",
+                        "update_todo",
+                        {
+                            "todo_id": "TODO-1",
+                            "status": "done",
+                            "evidence": ["app.py"],
+                            "expected_revision": 1,
+                        },
+                    ),
+                    _tc(
+                        "ut2",
+                        "update_todo",
+                        {
+                            "todo_id": "TODO-2",
+                            "status": "done",
+                            "evidence": ["tests/test_app.py"],
+                            "expected_revision": 2,
+                        },
+                    ),
+                ],
+                "tool_calls",
+                Usage(20, 20, 0),
+            ),
+            ModelTurn(
+                None,
+                [
+                    _tc(
+                        "fg1",
+                        "finish_phase",
+                        {"phase": "GENERATE", "summary": "ok", "blockers": []},
+                    )
+                ],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+            ModelTurn(
+                None,
+                [_tc("vi", "run_command", {"recipe": "PY_INSTALL", "timeout_seconds": 30})],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+            ModelTurn(
+                None,
+                [_tc("vt", "run_command", {"recipe": "PY_TEST", "timeout_seconds": 30})],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+            ModelTurn(
+                None,
+                [_tc("fv1", "finish_phase", {"phase": "VERIFY", "summary": "ok", "blockers": []})],
+                "tool_calls",
+                Usage(10, 10, 0),
+            ),
+        ]
+    )
+    engine = AgentEngine(
+        lambda *_a: client,
+        events.append,
+        lambda _r: True,
+        runner_factory=_ScriptedRunner,
+    )
+    res = engine.run(
+        RunRequest(
+            doc_p,
+            view_p,
+            tmp_path / "plan_done_hint",
+            Settings(provider="ollama", model="qwen2.5-coder:7b"),
+            allow_execution=True,
+        ),
+        "ollama",
+        threading.Event(),
+    )
+    assert res.status == RunStatus.SUCCESS, res.reason
+    # Request #3 is right after the text-only turn in PLAN
+    req3_user_notes = [m["content"] for m in client.recorded_messages[2] if m["role"] == "user"]
+    last_hint = req3_user_notes[-1]
+    assert "finish_phase" in last_hint
+    assert "submit_plan with" not in last_hint
+    assert "Do not write tool results yourself" in last_hint
+    # Tool result in Request #2 also contained next_step for finish_phase
+    req2_tool_msgs = [m["content"] for m in client.recorded_messages[1] if m["role"] == "tool"]
+    assert "finish_phase" in req2_tool_msgs[-1]

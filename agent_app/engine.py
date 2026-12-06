@@ -313,12 +313,43 @@ class AgentEngine:
                             "I found a tool call inside prose. Send it as the whole reply "
                             "or use real tool calling."
                         )
+                    elif phase == Phase.PLAN:
+                        if (self._plan_store.get() or {}).get("plan") is not None and not missing:
+                            hint = (
+                                "The plan is already accepted. Reply with a real tool call: "
+                                "finish_phase with {phase: PLAN, summary: <one line>, "
+                                "blockers: []}. Do not resubmit the plan."
+                            )
+                        else:
+                            hint = (
+                                "Your last reply had no tool call. Reply with a real tool call "
+                                "(not text). To submit the plan call submit_plan with "
+                                "{expected_revision, plan}."
+                            )
+                    elif phase in (Phase.GENERATE, Phase.VERIFY):
+                        if not missing:
+                            hint = (
+                                f"All required checks for {phase.value} are satisfied. "
+                                "Reply with a real tool call: call finish_phase now with "
+                                f"{{phase: {phase.value}, summary: <one line>, blockers: []}}."
+                            )
+                        else:
+                            hint = (
+                                "Your last reply had no tool call. Reply with a real tool call "
+                                "(not text)."
+                            )
                     else:
                         hint = (
                             "Your last reply had no tool call. Reply with a real tool call "
-                            "(not text). To submit the plan call submit_plan with "
-                            "{expected_revision, plan}."
+                            "(not text)."
                         )
+                    raw_text = (turn.content or "").lstrip()
+                    if (
+                        raw_text.startswith("<tool_response>")
+                        or '"ok":true,"code"' in raw_text
+                        or '"ok": true, "code"' in raw_text
+                    ):
+                        hint += " Do not write tool results yourself. The host writes them."
                 else:
                     hint = (
                         "No tool calls were returned. Complete required actions or "

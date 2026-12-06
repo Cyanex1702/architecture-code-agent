@@ -911,3 +911,61 @@ def test_text_tool_call_formats_bare_plan_and_prose_guard() -> None:
         )
         assert turn_ds.calls == []
         assert turn_ds.had_prose_tool_call is False
+
+
+def test_submit_plan_next_step_only_for_non_deepseek(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    from agent_app.models import Phase, ToolCall
+    from agent_app.plan import PlanStore
+    from agent_app.preprocess import preprocess
+    from agent_app.registry import ToolRegistry
+    from agent_app.workspace import Workspace
+
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    views_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, views_text)
+    plan_payload = _valid_plan_for_tiny()
+
+    ws_ol = Workspace.create(tmp_path / "ol")
+    reg_ol = ToolRegistry(
+        workspace=ws_ol,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": views_text},
+        plan=PlanStore(ws_ol, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="ollama",
+    )
+    res_ol = reg_ol.dispatch(
+        ToolCall("c_ol", "submit_plan", json.dumps({"expected_revision": 0, "plan": plan_payload})),
+        Phase.PLAN,
+    )
+    assert res_ol.ok
+    assert res_ol.data["revision"] == 1
+    assert "next_step" in res_ol.data
+    assert "finish_phase" in res_ol.data["next_step"]
+    assert "Do not call submit_plan again" in res_ol.data["next_step"]
+
+    ws_ds = Workspace.create(tmp_path / "ds")
+    reg_ds = ToolRegistry(
+        workspace=ws_ds,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": views_text},
+        plan=PlanStore(ws_ds, arch),
+        runner=None,
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+        provider="deepseek",
+    )
+    res_ds = reg_ds.dispatch(
+        ToolCall("c_ds", "submit_plan", json.dumps({"expected_revision": 0, "plan": plan_payload})),
+        Phase.PLAN,
+    )
+    assert res_ds.ok
+    assert res_ds.data == {"revision": 1}
+    assert "next_step" not in res_ds.data
