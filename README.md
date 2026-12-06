@@ -106,7 +106,7 @@ CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3
    ```powershell
    ollama pull qwen2.5-coder:14b
    ```
-   > **Hardware & Speed Note:** Per-request read timeout is **`600s`** for `ollama` and `custom` providers (`60s` for DeepSeek/OpenRouter). On **CPU-only** machines, even 3B/7B models take several minutes per turn and frequently fail to emit valid structured `submit_plan` tool calls (writing JSON as plain text instead). For realistic end-to-end generation without a DeepSeek key, use a GPU-accelerated `14B+` tool-calling model in Ollama or use **OpenRouter** (Option B).
+   > **Hardware & Speed Note:** Per-request read timeout is **`600s`** for `ollama` and `custom` providers (`60s` for DeepSeek/OpenRouter). Non-DeepSeek runs default to `--loop-cap-scale 3.0` (`AGENT_LOOP_CAP_SCALE`, scaling phase caps from `8/32/20` to `24/96/60`; DeepSeek stays `1.0` -> `8/32/20`), automatically append a worked `submit_plan` example to the PLAN prompt (`plan_local_addendum.txt` + `plan_example.json`), tolerate minor JSON formatting near-misses via `coerced` audit notes, and enforce hard phase gates by returning `FINISH_REJECTED` (with exact missing items and `next_step`) instead of accepting premature `finish_phase` calls. On **CPU-only** or 8 GB GPUs, 7B models frequently fail multi-step planning schemas; use a `14B+` tool-calling model on >=16 GB VRAM (e.g. Option C Colab T4) or **OpenRouter** (Option B).
 3. **In the Desktop GUI:**
    - Set **Provider** to `Ollama (local, testing only)`.
    - Enter your model tag (e.g. `qwen2.5-coder:14b`) in **Model** (leave **API key** empty).
@@ -115,6 +115,7 @@ CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3
    ```powershell
    .\.venv\Scripts\python.exe -m agent_app run `
      --provider ollama --model qwen2.5-coder:14b `
+     --loop-cap-scale 3.0 `
      --doc examples/tiny/Architecture_Documentation.md `
      --views examples/tiny/Architecture_View.md `
      --out ./runs --accept-remote-processing --max-seconds 3600
