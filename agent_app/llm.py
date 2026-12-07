@@ -49,6 +49,7 @@ class ModelClient(Protocol):
         cancel: Cancel,
         *,
         plan_revision: int = 0,
+        phase: Phase = Phase.PLAN,
     ) -> ModelTurn: ...
 
 
@@ -523,6 +524,7 @@ class DeepSeekClient:
         cancel: Cancel,
         *,
         plan_revision: int = 0,
+        phase: Phase = Phase.PLAN,
     ) -> ModelTurn:
         check_cancel(cancel)
         input_est = self._budget.estimate_tokens(messages, tools)
@@ -564,7 +566,7 @@ class DeepSeekClient:
                 )
                 if attempt >= MAX_RETRY_ATTEMPTS:
                     raise last_err from exc
-                self._sleep_backoff(attempt, None, cancel)
+                self._sleep_backoff(attempt, None, cancel, phase)
                 continue
             except APIConnectionError as exc:
                 self._budget.settle(reservation, None, charge_estimate=False)
@@ -583,7 +585,7 @@ class DeepSeekClient:
                 )
                 if attempt >= MAX_RETRY_ATTEMPTS:
                     raise last_err from exc
-                self._sleep_backoff(attempt, None, cancel)
+                self._sleep_backoff(attempt, None, cancel, phase)
                 continue
             except APIStatusError as exc:
                 self._budget.settle(reservation, None, charge_estimate=False)
@@ -594,7 +596,7 @@ class DeepSeekClient:
                     raise mapped from exc
                 last_err = mapped
                 retry_after = _parse_retry_after(exc)
-                self._sleep_backoff(attempt, retry_after, cancel)
+                self._sleep_backoff(attempt, retry_after, cancel, phase)
                 continue
             except Exception as exc:
                 self._budget.settle(reservation, None, charge_estimate=False)
@@ -622,14 +624,20 @@ class DeepSeekClient:
         assert last_err is not None
         raise last_err
 
-    def _sleep_backoff(self, attempt: int, retry_after: float | None, cancel: Cancel) -> None:
+    def _sleep_backoff(
+        self,
+        attempt: int,
+        retry_after: float | None,
+        cancel: Cancel,
+        phase: Phase = Phase.PLAN,
+    ) -> None:
         base = 1.0 if attempt == 1 else 2.0
         delay = retry_after if retry_after is not None else min(30.0, base + (self._rng() * 0.25))
         prov_label = _provider_display_name(self._settings.provider)
         self._emit(
             RunEvent(
                 kind="retry",
-                phase=Phase.PLAN,
+                phase=phase,
                 message=(
                     f"Retrying {prov_label} request after {delay:.2f}s (attempt {attempt + 1})."
                 ),

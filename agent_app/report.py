@@ -192,7 +192,16 @@ def write_report(
     lines.extend(["", "## Last tool rejections"])
     if tool_rejections:
         for rej in tool_rejections[-8:]:
-            msg_clean = scrub.clean_str(str(rej.get("message", "") or ""))[:300]
+            raw_rej_msg = str(rej.get("message", "") or "")
+            if not raw_rej_msg:
+                for tail_key in ("stderr_tail", "stdout_tail"):
+                    tval = rej.get(tail_key)
+                    if isinstance(tval, str) and tval.strip():
+                        non_empty = [ln.strip() for ln in tval.splitlines() if ln.strip()]
+                        if non_empty:
+                            raw_rej_msg = non_empty[-1]
+                            break
+            msg_clean = scrub.clean_str(raw_rej_msg)[:300]
             lines.append(
                 f"- Turn {rej.get('turn', '?')} [{rej.get('phase', '')}] "
                 f"`{rej.get('tool', '')}` -> `{rej.get('code', '')}`: {msg_clean}"

@@ -79,6 +79,15 @@ def _json_byte_len(data: Any) -> int:
     return len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
 
+def _last_nonempty_tail_line(stderr_tail: Any, stdout_tail: Any, fallback: str = "") -> str:
+    for candidate in (stderr_tail, stdout_tail):
+        if isinstance(candidate, str) and candidate.strip():
+            lines = [ln.strip() for ln in candidate.splitlines() if ln.strip()]
+            if lines:
+                return lines[-1][:300]
+    return fallback[:300]
+
+
 def _summarize_item(item: Any) -> tuple[Any, list[str]]:
     """Create bounded summary of an oversized architecture item while preserving provenance."""
     if not isinstance(item, dict):
@@ -362,10 +371,25 @@ class ToolRegistry:
         if res.cancelled:
             raise Cancelled("CANCELLED", "Command cancelled by user.")
         if res.skipped:
+            payload["message"] = _last_nonempty_tail_line(
+                res.stderr_tail,
+                res.stdout_tail,
+                f"Command {res.recipe} was skipped or denied.",
+            )
             return ToolResult(False, "EXEC_DENIED", payload)
         if res.timed_out:
+            payload["message"] = _last_nonempty_tail_line(
+                res.stderr_tail,
+                res.stdout_tail,
+                f"Command {res.recipe} timed out.",
+            )
             return ToolResult(False, "EXEC_TIMEOUT", payload)
         if res.exit_code != 0:
+            payload["message"] = _last_nonempty_tail_line(
+                res.stderr_tail,
+                res.stdout_tail,
+                f"Command {res.recipe} failed with exit code {res.exit_code}.",
+            )
             return ToolResult(False, "TEST_FAILED", payload)
         return ToolResult(True, "OK", payload)
 

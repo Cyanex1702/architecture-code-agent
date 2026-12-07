@@ -326,3 +326,95 @@ def test_tool_rejections_logged_in_events_and_run_report_with_redaction(
     assert fake_secret not in report_txt
     assert "## Last tool rejections" in report_txt
     assert "submit_plan" in report_txt
+
+
+def test_run_report_last_tool_rejections_fills_test_failed_stderr_reason(
+    tmp_path: Path, tiny_fixture_paths: tuple[Path, Path]
+) -> None:
+    import json
+    import threading
+
+    from agent_app.models import Phase, ToolCall
+    from agent_app.plan import PlanStore
+    from agent_app.preprocess import preprocess
+    from agent_app.registry import ToolRegistry
+    from agent_app.report import write_report
+    from agent_app.runner import CommandResult
+
+    doc_p, view_p = tiny_fixture_paths
+    doc_text = doc_p.read_text(encoding="utf-8")
+    view_text = view_p.read_text(encoding="utf-8")
+    arch = preprocess(doc_text, view_text)
+    ws = Workspace.create(tmp_path)
+    plan_store = PlanStore(ws, arch)
+
+    fake_secret = "sk-planted-stderr-secret-12345678"
+
+    class _FailRunner:
+        def run(self, recipe: str, _timeout_seconds: int) -> CommandResult:
+            return CommandResult(
+                recipe=recipe,
+                argv_display=["python", "-m", "pytest"],
+                exit_code=1,
+                duration_ms=12,
+                stdout_tail="",
+                stderr_tail=(
+                    f"Traceback (most recent call last):\nNo module named pytest ({fake_secret})\n"
+                ),
+                timed_out=False,
+                cancelled=False,
+                skipped=False,
+                workspace_hash="0" * 64,
+                evidence_id="CMD-001",
+                manifest_file_hash="0" * 64,
+            )
+
+    reg = ToolRegistry(
+        workspace=ws,
+        architecture=arch,
+        sources={"documentation": doc_text, "views": view_text},
+        plan=plan_store,
+        runner=_FailRunner(),
+        budget=None,
+        cancel=threading.Event(),
+        record_command=lambda _r: None,
+    )
+    res_cmd = reg.dispatch(
+        ToolCall("rc1", "run_command", json.dumps({"recipe": "PY_TEST", "timeout_seconds": 30})),
+        Phase.VERIFY,
+    )
+    assert not res_cmd.ok
+    assert res_cmd.code == "TEST_FAILED"
+    assert "No module named pytest" in res_cmd.data["message"]
+
+    from agent_app.events import Redactor
+
+    write_report(
+        ws,
+        RunStatus.PARTIAL,
+        "Tests failed.",
+        arch,
+        plan_store.get(),
+        {"commands": [], "blocking_reasons": []},
+        {
+            "calls_used": 5,
+            "max_calls": 60,
+            "estimated_cost_usd": "0.01",
+            "cancelled_unknown_calls": 0,
+        },
+        phase_timeline=[],
+        redactor=Redactor([fake_secret]),
+        tool_rejections=[
+            {
+                "turn": 8,
+                "phase": "VERIFY",
+                "tool": "run_command",
+                "code": "TEST_FAILED",
+                "message": res_cmd.data["message"],
+            }
+        ],
+    )
+    report_txt = (ws.root / "RUN_REPORT.md").read_text(encoding="utf-8")
+    assert "No module named pytest" in report_txt
+    assert fake_secret not in report_txt
+    assert "[REDACTED]" in report_txt

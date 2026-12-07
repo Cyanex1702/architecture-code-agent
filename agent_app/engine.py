@@ -136,6 +136,14 @@ class AgentEngine:
             )
             return
         raw_msg = str(res.data.get("message", "") or "")
+        if not raw_msg:
+            for tail_key in ("stderr_tail", "stdout_tail"):
+                tail_val = res.data.get(tail_key)
+                if isinstance(tail_val, str) and tail_val.strip():
+                    non_empty = [ln.strip() for ln in tail_val.splitlines() if ln.strip()]
+                    if non_empty:
+                        raw_msg = non_empty[-1]
+                        break
         clean_msg = self._redactor.clean_str(raw_msg)[:300]
         self._tool_rejections.append(
             {
@@ -276,28 +284,24 @@ class AgentEngine:
                 else:
                     compactions_no_progress = 0
 
+            extra_complete_kw: dict[str, Any] = {}
             try:
                 complete_sig = inspect.signature(self._client.complete)
-                accepts_rev = "plan_revision" in complete_sig.parameters
+                if "plan_revision" in complete_sig.parameters:
+                    extra_complete_kw["plan_revision"] = self._plan_store.revision
+                if "phase" in complete_sig.parameters:
+                    extra_complete_kw["phase"] = phase
             except (TypeError, ValueError):
-                accepts_rev = False
+                pass
 
             try:
-                if accepts_rev:
-                    turn = self._client.complete(
-                        messages,
-                        tools,
-                        budget._settings.output_tokens,
-                        cancel,
-                        plan_revision=self._plan_store.revision,
-                    )
-                else:
-                    turn = self._client.complete(
-                        messages,
-                        tools,
-                        budget._settings.output_tokens,
-                        cancel,
-                    )
+                turn = self._client.complete(
+                    messages,
+                    tools,
+                    budget._settings.output_tokens,
+                    cancel,
+                    **extra_complete_kw,
+                )
                 length_retried = False
             except ProviderError as exc:
                 if exc.code in ("PROVIDER_LENGTH", "CONTEXT_LIMIT") and not length_retried:

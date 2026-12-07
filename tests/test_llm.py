@@ -532,3 +532,39 @@ def test_probe_handles_length_finish_and_local_max_tokens() -> None:
     assert usage_ds.input_tokens == 12
     assert seen_kwargs[0]["max_tokens"] == 16
     assert seen_kwargs[0]["extra_body"] == {"thinking": {"type": "disabled"}}
+
+
+def test_retry_event_uses_passed_phase() -> None:
+    from agent_app.models import Phase
+
+    emitted: list = []
+
+    class TransientOnceClient:
+        def __init__(self, _k: str) -> None:
+            self.calls = 0
+            self.chat = SimpleNamespace(completions=self)
+
+        def create(self, **_kw):
+            self.calls += 1
+            if self.calls == 1:
+                raise _status_error(503, "temporarily unavailable", headers={"Retry-After": "0.01"})
+            return _make_completion(content="ok", finish_reason="stop")
+
+    client = DeepSeekClient(
+        "sk-12345678",
+        Settings(),
+        Budget(Settings()),
+        emitted.append,
+        client_factory=TransientOnceClient,
+    )
+    turn = client.complete(
+        [{"role": "user", "content": "hi"}],
+        [],
+        512,
+        threading.Event(),
+        phase=Phase.GENERATE,
+    )
+    assert turn.content == "ok"
+    retry_events = [e for e in emitted if e.kind == "retry"]
+    assert len(retry_events) == 1
+    assert retry_events[0].phase == Phase.GENERATE
