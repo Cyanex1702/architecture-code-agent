@@ -2,7 +2,7 @@
 
 A Windows desktop coding agent that turns architectural Markdown and PlantUML documents into a runnable, tested software repository via the official DeepSeek `deepseek-v4-pro` API.
 
-> **Status Note:** All offline unit/integration suites (`161 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution (with a generated Space Fractions repository) and a separate Python-free clean-VM double-click test remain pending manual verification with a funded DeepSeek API key (see [docs/acceptance.md](docs/acceptance.md)).
+> **Status Note:** All offline unit/integration suites (`190 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution (with a generated Space Fractions repository) and a separate Python-free clean-VM double-click test remain pending manual verification with a funded DeepSeek API key (see [docs/acceptance.md](docs/acceptance.md)).
 
 ![Architecture Code Agent Windows Desktop GUI](docs/assets/gui-screenshot.png)
 
@@ -11,8 +11,8 @@ A Windows desktop coding agent that turns architectural Markdown and PlantUML do
 ## 1. Quick Start (Windows Executable)
 
 1. Download or build `dist\ArchitectureCodeAgent.exe` (Windows 10/11 x64; no Python installation required to launch the desktop GUI and generate code).
-   - **Latest verified build:** `21,850,978` bytes
-   - **SHA256:** `C2827C361636A2E3A25E5030514F78AB6DD6CC9AD36EBC25CF428A9A65292750`
+   - **Latest verified build:** `21,879,766` bytes
+   - **SHA256:** `21657D305FADA8A3E5982C4A89321F2384481C7F525EBCDCE1DEFA82C3EF63EB`
    - **SmartScreen notice:** The executable is unsigned; Windows SmartScreen may warn on first launch. Always verify the SHA256 checksum before running.
 2. Double-click `ArchitectureCodeAgent.exe` to open the desktop window.
 3. Enter your DeepSeek API key (`deepseek-v4-pro` required; optionally enable **Remember securely on this Windows account** to store it using Windows DPAPI).
@@ -124,15 +124,15 @@ CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3
 ### Option B: OpenRouter (free account + free tool-calling model)
 
 1. Create a free account at [https://openrouter.ai](https://openrouter.ai) and create an API key.
-2. Choose a free OpenRouter model ID with tool-calling support (for example `qwen/qwen3-coder:free` or `meta-llama/llama-3.3-70b-instruct:free`).
+2. Choose a free OpenRouter model ID with tool-calling support (for example `nvidia/nemotron-3.5-super-vl:free`). Free accounts get 50 requests per day; one Space Fractions run uses about 40.
 3. **In the Desktop GUI:**
    - Set **Provider** to `OpenRouter (testing only)`.
-   - Enter the free model ID (e.g. `qwen/qwen3-coder:free`) in **Model** and paste your OpenRouter key into **API key**, then click **Run**.
+   - Enter the free model ID (e.g. `nvidia/nemotron-3.5-super-vl:free`) in **Model** and paste your OpenRouter key into **API key**, then click **Run**.
 4. **Or via Headless CLI:**
    ```powershell
    $env:OPENROUTER_API_KEY = "sk-or-v1-..."
    .\.venv\Scripts\python.exe -m agent_app run `
-     --provider openrouter --model qwen/qwen3-coder:free `
+     --provider openrouter --model nvidia/nemotron-3.5-super-vl:free `
      --doc examples/tiny/Architecture_Documentation.md `
      --views examples/tiny/Architecture_View.md `
      --out ./runs --accept-remote-processing
@@ -186,11 +186,11 @@ See [docs/security.md](docs/security.md) for the complete threat model. Key boun
 
 - **Offline Test Suite & Coverage (verified on Windows 11 x64, Python 3.11.5):**
   - `.\.venv\Scripts\python.exe -m ruff check .` -> `All checks passed!` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `52 files already formatted` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`161 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`models.py` 98%, `report.py` 98%, `plantuml.py` 93%, `preprocess.py` 93%, `budget.py` 91%, `verify.py` 90%, `context.py` 90%, `registry.py` 89%, `engine.py` 87%, `plan.py` 87%, `workspace.py` 86%, `file_tools.py` 85%, `llm.py` 85%).
+  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `55 files already formatted` (exit `0`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`190 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`__init__.py` 100%, `errors.py` 100%, `models.py` 98%, `plantuml.py` 93%, `preprocess.py` 93%, `budget.py` 91%, `context.py` 90%, `report.py` 90%, `verify.py` 90%, `llm.py` 89%, `registry.py` 89%, `plan.py` 87%, `__main__.py` 86%, `engine.py` 86%, `workspace.py` 86%, `coerce.py` 85%, `file_tools.py` 85%, `cli.py` 82%, `events.py` 82%, `config.py` 81%, `feedback.py` 80%, `resources.py` 73%, `runner.py` 72%, `gui.py` 68%).
 - **Windows Build & Smoke Test:**
-  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,850,978` bytes, SHA256 `C2827C361636A2E3A25E5030514F78AB6DD6CC9AD36EBC25CF428A9A65292750`, verified zero bundled `_pytest` modules).
-  - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.2.2", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
+  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,879,766` bytes, SHA256 `21657D305FADA8A3E5982C4A89321F2384481C7F525EBCDCE1DEFA82C3EF63EB`, verified zero bundled `_pytest` modules).
+  - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.2.4", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
 - **CI Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) and [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) pinned to exact commit SHAs.
 - **Fallback Status:** Not used; the primary Windows onefile desktop `.exe` built and passed self-test.
 - **Demo & Acceptance:** See [docs/demo.md](docs/demo.md) and [docs/acceptance.md](docs/acceptance.md).
