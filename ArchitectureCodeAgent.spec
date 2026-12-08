@@ -1,11 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files
 
 datas = [
     ("agent_app/assets/prompts", "agent_app/assets/prompts"),
     ("agent_app/assets/schemas", "agent_app/assets/schemas"),
 ]
+if Path("agent_app/assets/web").is_dir():
+    datas.append(("agent_app/assets/web", "agent_app/assets/web"))
 datas += collect_data_files("certifi")
 
 hiddenimports = [

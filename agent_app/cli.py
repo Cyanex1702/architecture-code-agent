@@ -139,6 +139,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
 
+    p_studio = sub.add_parser(
+        "studio",
+        help="Launch the TypeScript/React Web Studio dashboard on localhost.",
+    )
+    p_studio.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Loopback bind address (default: 127.0.0.1).",
+    )
+    p_studio.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port to bind (default: 8765; falls back to a free port if occupied).",
+    )
+    p_studio.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not automatically open the Web Studio URL in a browser.",
+    )
+
     return parser.parse_args(argv)
 
 
@@ -299,6 +321,15 @@ def main(
     try:
         if args.command == "preprocess":
             return _run_preprocess(args)
+
+        if args.command == "studio":
+            from .web_server import run_studio
+
+            return run_studio(
+                host=args.host,
+                port=args.port,
+                open_browser=not args.no_open,
+            )
 
         if not args.accept_remote_processing:
             raise InputError(

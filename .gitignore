@@ -1,6 +1,8 @@
 # Virtual environments & build outputs
 .venv/
 .venv-build/
+node_modules/
+web/node_modules/
 build/
 dist/
 *.exe

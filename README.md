@@ -62,7 +62,7 @@ run-YYYYMMDDTHHMMSSZ-<8hex>/
 
 ---
 
-## 4. Source Installation & CLI Examples
+## 4. Source Installation, Web Studio & CLI Examples
 
 Requires Python 3.11 x64 (`py -3.11`):
 
@@ -71,7 +71,34 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-dev.txt
 ```
 
-Headless CLI examples:
+### TypeScript + React Web Studio Dashboard (`v0.3.0`)
+
+![Architecture Code Agent Web Studio Dashboard](docs/assets/studio-screenshot.png)
+
+Launch the modern dark-mode Web Studio dashboard (served locally on `http://localhost:8765` via a loopback-hardened Python REST + SSE backend, with prebuilt static assets bundled in `agent_app/assets/web/`):
+
+```powershell
+# Launch Web Studio and open http://localhost:8765 in your default browser
+.\.venv\Scripts\python.exe -m agent_app studio
+# or via PowerShell helper:
+.\scripts\studio.ps1
+```
+
+Web Studio includes:
+- **5-Stage Live Pipeline & Telemetry:** Real-time SSE stream (`PREPROCESS` → `PLAN` → `GENERATE` → `VERIFY` → `REPORT`), call/token/cost gauges, filterable JSON event payloads, and interactive command-approval modals.
+- **Offline Architecture X-Ray:** Zero-token `Preview Architecture` mode visualizing extracted `FR`/`NFR`/`ASR` requirements, PlantUML views, components, and static warnings (`CONFLICTING_SLO`, `TRACEABILITY_GAP`, etc.).
+- **Live Plan DAG & Generated Code Explorer:** Inspect the agent's optimistic-revision TODO DAG, planned file matrix, generated `project/` source tree with SHA256 badges, and `RUN_REPORT.md` right in the browser.
+
+To develop or rebuild the TypeScript/React frontend (`web/`):
+
+```powershell
+cd web
+npm install
+npm run dev     # Vite hot-reload on http://127.0.0.1:5173 (proxies /api to :8765)
+npm run build   # tsc --noEmit && vite build -> ../agent_app/assets/web
+```
+
+### Headless CLI & Desktop Tkinter Examples
 
 ```powershell
 # Offline preprocessing only (no API key or network calls)
@@ -86,7 +113,7 @@ Headless CLI examples:
   --views examples/space_fractions/Architecture_View.md `
   --out ./runs --accept-remote-processing
 
-# Launch desktop GUI from source (no arguments)
+# Launch classic Tkinter desktop GUI from source (no arguments)
 .\.venv\Scripts\python.exe -m agent_app
 ```
 

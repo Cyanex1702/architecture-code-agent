@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "architecture-code-agent"
-version = "0.2.4"
+version = "0.3.0"
 description = "Generic Windows desktop coding agent turning architectural Markdown documents into runnable software repositories."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,7 +24,13 @@ architecture-code-agent = "agent_app.cli:main"
 include = ["agent_app*"]
 
 [tool.setuptools.package-data]
-agent_app = ["assets/prompts/*.txt", "assets/prompts/*.json", "assets/schemas/*.json"]
+agent_app = [
+    "assets/prompts/*.txt",
+    "assets/prompts/*.json",
+    "assets/schemas/*.json",
+    "assets/web/*",
+    "assets/web/assets/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
