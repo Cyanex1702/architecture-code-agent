@@ -406,7 +406,7 @@ def test_engine_denied_execution_returns_partial_and_cancellation_preserves_repo
                         "write_file",
                         {
                             "path": "README.md",
-                            "content": "# T\nRun & Test\n",
+                            "content": "# T\nRun: python app.py\nTest: pytest\n",
                             "expected_sha256": None,
                         },
                     ),
@@ -702,7 +702,11 @@ def test_engine_protocol_stalls_repair_cap_and_error_paths(
                 _tc(
                     "rg1",
                     "write_file",
-                    {"path": "README.md", "content": "# T\nRun & Test\n", "expected_sha256": None},
+                    {
+                        "path": "README.md",
+                        "content": "# T\nRun: python app.py\nTest: pytest\n",
+                        "expected_sha256": None,
+                    },
                 ),
                 _tc(
                     "rg2",
@@ -1368,7 +1372,7 @@ def test_finish_phase_refused_without_plan_and_in_generate_verify(
                     "write_file",
                     {
                         "path": "README.md",
-                        "content": "# Tiny\nHow to run and test this service.\n",
+                        "content": "# Tiny\nRun: python app.py\nTest: pytest\n",
                         "expected_sha256": None,
                     },
                 ),
@@ -1595,7 +1599,7 @@ def test_loop_cap_scale_refused_finish_streak_and_alternating_empty_turns(
                             "write_file",
                             {
                                 "path": "README.md",
-                                "content": "How to run and test.",
+                                "content": "# Tiny\nRun: python app.py\nTest: pytest\n",
                                 "expected_sha256": None,
                             },
                         ),

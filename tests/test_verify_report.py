@@ -195,6 +195,18 @@ def test_verify_rejects_stub_source_noop_test_and_other_stack(
     assert "NOOP_TEST" in codes
     assert "TRACEABILITY_MISSING" in codes
 
+    # Trivial READMEs containing substrings or prose-only 'run and test' must also be rejected
+    from agent_app.verify import _is_complete_readme
+
+    assert _is_complete_readme("How to run and test.") is False
+    assert _is_complete_readme("# Tiny\nHow to run and test this service.\n") is False
+    assert _is_complete_readme("# Project\nThe latest\npruning\ncontest `echo hi`.\n") is False
+    assert _is_complete_readme("# Tiny\nRun: python app.py\nTest: pytest\n") is True
+    assert (
+        _is_complete_readme("# Service\n\nRun and test:\n```bash\nnpm start\nnpm test\n```\n")
+        is True
+    )
+
     verifier = Verifier(ws, store)
     ev = verifier.evaluate()
     assert any("Stack 'other'" in b for b in ev["blocking_reasons"])

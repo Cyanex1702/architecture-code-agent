@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def test_launcher_self_test_in_source_mode(repo_root: Path, tmp_path: Path) -> None:
     report_path = tmp_path / "self_test.json"
@@ -47,3 +49,36 @@ def test_spec_excludes_pytest_and_dev_packages(repo_root: Path) -> None:
         toc_text = pyz_toc.read_text(encoding="utf-8", errors="replace")
         assert "'_pytest'" not in toc_text
         assert "'_pytest." not in toc_text
+
+
+def test_launcher_self_test_handles_headless_linux_and_fails_on_windows_tk_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tkinter as tk
+
+    import launcher
+
+    def _raise_tcl() -> tk.Tk:
+        raise tk.TclError("no display name and no $DISPLAY environment variable")
+
+    monkeypatch.setattr(launcher.tk, "Tk", _raise_tcl)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    # Headless Linux CI skips Tk check cleanly while running all other self-tests
+    monkeypatch.setattr(launcher.sys, "platform", "linux")
+    linux_report = tmp_path / "linux_self_test.json"
+    assert launcher._run_self_test(linux_report) == 0
+    linux_data = json.loads(linux_report.read_text(encoding="utf-8"))
+    assert linux_data["ok"] is True
+    assert linux_data["checks"]["tk_version"] == "skipped_headless"
+    assert linux_data["checks"]["resources"] == "ok"
+    assert linux_data["checks"]["preprocess"] == "ok"
+
+    # Windows MUST still fail if Tk cannot initialize
+    monkeypatch.setattr(launcher.sys, "platform", "win32")
+    win_report = tmp_path / "win_self_test.json"
+    assert launcher._run_self_test(win_report) == 1
+    win_data = json.loads(win_report.read_text(encoding="utf-8"))
+    assert win_data["ok"] is False
+    assert "TclError" in win_data["checks"]["error"]

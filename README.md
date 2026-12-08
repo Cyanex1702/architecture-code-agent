@@ -1,8 +1,19 @@
 # Architecture Code Agent
 
-A Windows desktop coding agent that turns architectural Markdown and PlantUML documents into a runnable, tested software repository via the official DeepSeek `deepseek-v4-pro` API.
+A Windows desktop and CLI coding agent that turns architectural Markdown and PlantUML documents into a runnable, tested software repository via the official DeepSeek `deepseek-v4-pro` API.
 
-> **Status Note:** All offline unit/integration suites (`190 passed, 1 skipped`), `ruff check` + `ruff format --check`, CLI preprocessing checks, Windows desktop GUI rendering, and the Windows x64 PyInstaller onefile build + `--self-test` smoke test are verified. Live paid DeepSeek API execution (with a generated Space Fractions repository) and a separate Python-free clean-VM double-click test remain pending manual verification with a funded DeepSeek API key (see [docs/acceptance.md](docs/acceptance.md)).
+## For the Reviewer
+
+- **Repository:** [https://github.com/Cyanex1702/architecture-code-agent](https://github.com/Cyanex1702/architecture-code-agent) • **License:** [MIT](LICENSE)
+- **Windows x64 Standalone Release (`v0.2.5`):** [https://github.com/Cyanex1702/architecture-code-agent/releases/tag/v0.2.5](https://github.com/Cyanex1702/architecture-code-agent/releases/tag/v0.2.5) (`21,880,793` bytes, SHA256 `0D7002C3150F05B3D2125DA7404F4125BDC96FDE82B7968F09C4BD2EAE3E0408`)
+- **What Is Verified:**
+  - **Automated Tests & CI:** `191 passed, 1 skipped` (`84%` branch+statement coverage), `ruff check` + `ruff format --check` (`56` files), and GitHub Actions CI across `ubuntu-latest`, `windows-latest`, and the `Windows build` PyInstaller `.exe` + `--self-test` workflow.
+  - **Deterministic Architecture Extraction:** Parses `examples/space_fractions` (4 explicit requirements, 13 PlantUML diagrams, and deliberate defects such as `CONFLICTING_SLO`, `TRACEABILITY_GAP`, and missing `sql/question_ddl.sql`) and `examples/tiny` completely offline (`python -m agent_app preprocess`).
+  - **End-to-End Agent Loop (Testing Mode):** Full `PREPROCESS -> PLAN -> GENERATE -> VERIFY -> REPORT` execution verified live against `examples/space_fractions` and `examples/tiny` using OpenRouter free tool-calling models (`official_submission_run: false`), producing passing repositories with unit tests and traceability artifacts.
+- **Plainly Stated Limits:**
+  1. **No funded live `deepseek-v4-pro` run included:** Live probes against `https://api.deepseek.com` authenticated and returned `HTTP 402 Insufficient Balance` (no funded DeepSeek balance available). Out-of-the-box defaults (`provider="deepseek"`, `https://api.deepseek.com`, `deepseek-v4-pro`, `extra_body={"thinking": {"type": "disabled"}}`) are wired and ready for evaluation with a funded `DEEPSEEK_API_KEY`.
+  2. **Unsigned `.exe` (SmartScreen warning) & clean-PC note:** `ArchitectureCodeAgent.exe` is unsigned, so Windows SmartScreen will show an "Unknown publisher" prompt on first launch (verify `SHA256.txt` before choosing `More info` -> `Run anyway`). While the `.exe` is built and `--self-test` verified on a clean GitHub Actions `windows-latest` runner, interactive double-click testing on a separate physical Windows PC with no Python installed was not performed.
+  3. **Not an OS sandbox:** Verification command execution is **off by default** and requires explicit per-command approval; approved commands run under current-user privileges (see [docs/security.md](docs/security.md)).
 
 ![Architecture Code Agent Windows Desktop GUI](docs/assets/gui-screenshot.png)
 
@@ -10,27 +21,23 @@ A Windows desktop coding agent that turns architectural Markdown and PlantUML do
 
 ## 1. Quick Start (Windows Executable)
 
-- **Source Repository:** [https://github.com/Cyanex1702/architecture-code-agent](https://github.com/Cyanex1702/architecture-code-agent)
-- **Windows x64 Release (v0.2.4):** [https://github.com/Cyanex1702/architecture-code-agent/releases/tag/v0.2.4](https://github.com/Cyanex1702/architecture-code-agent/releases/tag/v0.2.4)
-
-1. Download or build `dist\ArchitectureCodeAgent.exe` (Windows 10/11 x64; no Python installation required to launch the desktop GUI and generate code).
-   - **Latest verified build:** `21,879,766` bytes
-   - **SHA256:** `21657D305FADA8A3E5982C4A89321F2384481C7F525EBCDCE1DEFA82C3EF63EB`
-   - **SmartScreen notice:** The executable is unsigned; Windows SmartScreen may warn on first launch. Always verify the SHA256 checksum before running.
-2. Double-click `ArchitectureCodeAgent.exe` to open the desktop window.
-3. Enter your DeepSeek API key (`deepseek-v4-pro` required; optionally enable **Remember securely on this Windows account** to store it using Windows DPAPI).
-4. Select your two Markdown inputs (`Architecture_Documentation.md` and `Architecture_View.md`) and an **Output parent** directory.
-5. Click **Run** (each run creates an exclusive `run-YYYYMMDDTHHMMSSZ-<8hex>` folder). Leave **Allow verification commands** unchecked unless you want to run local dependency installs/tests after per-operation confirmation.
+1. Download `ArchitectureCodeAgent.exe` from the [v0.2.5 GitHub Release](https://github.com/Cyanex1702/architecture-code-agent/releases/tag/v0.2.5) (or build locally with `.\scripts\build.ps1`).
+   - **Size:** `21,880,793` bytes
+   - **SHA256:** `0D7002C3150F05B3D2125DA7404F4125BDC96FDE82B7968F09C4BD2EAE3E0408`
+2. Verify the SHA256 checksum (`Get-FileHash .\ArchitectureCodeAgent.exe -Algorithm SHA256`), then double-click `ArchitectureCodeAgent.exe` (if SmartScreen warns on the unsigned binary, click **More info → Run anyway**).
+3. Enter your `DEEPSEEK_API_KEY` (`deepseek-v4-pro` is preselected by default; optionally check **Remember securely on this Windows account** to encrypt via Windows DPAPI).
+4. Select `Architecture_Documentation.md`, `Architecture_View.md` (e.g. under `examples/space_fractions/`), and an **Output parent** directory.
+5. Click **Run** (each run writes exclusively into `<output-parent>/run-YYYYMMDDTHHMMSSZ-<8hex>/`). Leave **Allow verification commands** unchecked unless you want per-command interactive prompts to run local dependency installs/tests.
 
 ---
 
 ## 2. Model, API Key, Cost & Privacy Notice
 
-- **Official Endpoint & Model (Default):** `https://api.deepseek.com` with `deepseek-v4-pro` (non-thinking mode `extra_body={"thinking": {"type": "disabled"}}` in v1; no local weights). A fresh install always starts on `DeepSeek (official, required for submission)`.
-- **Optional Testing Providers (`official_submission_run: false`):** Local **Ollama** (`http://localhost:11434/v1`), **OpenRouter** (`https://openrouter.ai/api/v1`), or a **Custom** OpenAI-compatible server can be selected for testing without a funded DeepSeek key (see §5 below).
+- **Official Endpoint & Model (Default):** `https://api.deepseek.com` with `deepseek-v4-pro` (non-thinking mode `extra_body={"thinking": {"type": "disabled"}}`; no local weights). Fresh installs always default to `DeepSeek (official, required for submission)`.
+- **Optional Testing Providers (`official_submission_run: false`):** Local **Ollama**, **OpenRouter**, or a **Custom** OpenAI-compatible server can be used for `$0` testing without a funded DeepSeek key; see [docs/testing-providers.md](docs/testing-providers.md).
 - **Remote Processing Disclosure:** Selected input `.md` files and bounded workspace snippets are transmitted to the configured API endpoint. Unrelated host files are never read or sent.
-- **API Key Precedence:** Explicit GUI input > provider environment variable (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, or `AGENT_API_KEY`) > per-provider Windows DPAPI current-user store (`%APPDATA%/ArchitectureCodeAgent/key*.dpapi`). Local Ollama does not require an API key. Keys are never accepted as CLI arguments and there is **no plaintext persistence fallback**.
-- **Cost Estimates:** DeepSeek runs use `Decimal` preflight checks and conservative peak uncached rates observed 2026-12-04 (`$1.32`/1M input, `$0.044`/1M cached input, `$3.96`/1M output). Ollama runs report `cost: $0 (local)`; other non-DeepSeek providers report `cost: unknown (non-DeepSeek provider)` while still tracking exact token counts.
+- **API Key Precedence:** Explicit GUI input > provider environment variable (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, or `AGENT_API_KEY`) > per-provider Windows DPAPI current-user store (`%APPDATA%/ArchitectureCodeAgent/key*.dpapi`). Keys are never accepted as CLI arguments and there is **no plaintext persistence fallback**.
+- **Cost Estimates:** DeepSeek runs use `Decimal` preflight checks and conservative peak uncached rates observed 2026-12-04 (`$1.32`/1M input, `$0.044`/1M cached input, `$3.96`/1M output). Ollama runs report `cost: $0 (local)`; other non-DeepSeek providers report `cost: unknown (non-DeepSeek provider)` while tracking exact token counts.
 
 ---
 
@@ -80,7 +87,7 @@ Headless CLI examples:
   --views examples/space_fractions/Architecture_View.md `
   --out ./runs
 
-# Full generation run (reads DEEPSEEK_API_KEY env, DPAPI store, or interactive getpass)
+# Full official generation run (reads DEEPSEEK_API_KEY env, DPAPI store, or interactive getpass)
 .\.venv\Scripts\python.exe -m agent_app run `
   --doc examples/space_fractions/Architecture_Documentation.md `
   --views examples/space_fractions/Architecture_View.md `
@@ -92,66 +99,11 @@ Headless CLI examples:
 
 CLI exit codes: `0` success/valid preprocess, `2` input/config/consent error, `3` `PARTIAL`, `4` `FAILED`, `130` `CANCELLED`.
 
----
-
-## 5. Testing without a DeepSeek key
-
-> **Important Assignment Requirement:** The assignment requires **`deepseek-v4-pro`** via the official DeepSeek API (`https://api.deepseek.com`). That remains the out-of-the-box default, and the graded/acceptance run **must** use it (`official_submission_run: true`). Non-DeepSeek providers are strictly for testing (`official_submission_run: false`) and label terminal status as `testing mode: <provider> / <model>`.
-
-### Option A: Local Ollama ($0 local, no API key needed)
-
-1. Install and start [Ollama](https://ollama.com) with an expanded context length (Ollama's default `4096`-token context truncates the agent's multi-turn planning prompt):
-   ```powershell
-   $env:OLLAMA_CONTEXT_LENGTH = "16384"   # or 32768
-   ollama serve
-   ```
-2. Pull a local model that supports tool/function calling (for example Qwen 2.5 Coder or Llama 3.1):
-   ```powershell
-   ollama pull qwen2.5-coder:14b
-   ```
-   > **Hardware & Speed Note:** Per-request read timeout is **`600s`** for `ollama` and `custom` providers (`60s` for DeepSeek/OpenRouter). Non-DeepSeek runs default to `--loop-cap-scale 3.0` (`AGENT_LOOP_CAP_SCALE`, scaling phase caps from `8/32/20` to `24/96/60`; DeepSeek stays `1.0` -> `8/32/20`), automatically append a worked `submit_plan` example to the PLAN prompt (`plan_local_addendum.txt` + `plan_example.json`), tolerate minor JSON formatting near-misses via `coerced` audit notes, and enforce hard phase gates by returning `FINISH_REJECTED` (with exact missing items and `next_step`) instead of accepting premature `finish_phase` calls. On **CPU-only** or 8 GB GPUs, 7B models frequently fail multi-step planning schemas; use a `14B+` tool-calling model on >=16 GB VRAM (e.g. Option C Colab T4) or **OpenRouter** (Option B).
-3. **In the Desktop GUI:**
-   - Set **Provider** to `Ollama (local, testing only)`.
-   - Enter your model tag (e.g. `qwen2.5-coder:14b`) in **Model** (leave **API key** empty).
-   - Pick `Architecture_Documentation.md`, `Architecture_View.md`, and an **Output parent** folder, then click **Run**.
-4. **Or via Headless CLI:**
-   ```powershell
-   .\.venv\Scripts\python.exe -m agent_app run `
-     --provider ollama --model qwen2.5-coder:14b `
-     --loop-cap-scale 3.0 `
-     --doc examples/tiny/Architecture_Documentation.md `
-     --views examples/tiny/Architecture_View.md `
-     --out ./runs --accept-remote-processing --max-seconds 3600
-   ```
-
-### Option B: OpenRouter (free account + free tool-calling model)
-
-1. Create a free account at [https://openrouter.ai](https://openrouter.ai) and create an API key.
-2. Choose a free OpenRouter model ID with tool-calling support (for example `nvidia/nemotron-3.5-super-vl:free`). Free accounts get 50 requests per day; one Space Fractions run uses about 40.
-3. **In the Desktop GUI:**
-   - Set **Provider** to `OpenRouter (testing only)`.
-   - Enter the free model ID (e.g. `nvidia/nemotron-3.5-super-vl:free`) in **Model** and paste your OpenRouter key into **API key**, then click **Run**.
-4. **Or via Headless CLI:**
-   ```powershell
-   $env:OPENROUTER_API_KEY = "sk-or-v1-..."
-   .\.venv\Scripts\python.exe -m agent_app run `
-     --provider openrouter --model nvidia/nemotron-3.5-super-vl:free `
-     --doc examples/tiny/Architecture_Documentation.md `
-     --views examples/tiny/Architecture_View.md `
-     --out ./runs --accept-remote-processing
-   ```
-
-### Option C: Google Colab (Free T4 16 GB GPU, $0 local Ollama)
-
-If your local PC has 8 GB VRAM or less (where `7B` models struggle with multi-step JSON tool schemas), open [notebooks/colab_t4_test.ipynb](notebooks/colab_t4_test.ipynb) in Google Colab:
-
-1. In Colab, choose **Runtime → Change runtime type → T4 GPU**.
-2. Click **Runtime → Run all** and upload the lightweight source zip (`ArchitectureCodeAgent-colab-src.zip`) when prompted in Cell 2 (or set `REPO_URL`).
-3. The notebook installs Ollama (`OLLAMA_CONTEXT_LENGTH=16384`), pulls `qwen2.5-coder:14b` onto the T4's 16 GB VRAM, runs `examples/tiny` (or `space_fractions`), prints `RUN_REPORT.md`, and downloads the generated `run-*.zip` bundle. Like all non-DeepSeek runs, this is strictly testing mode (`official_submission_run: false`).
+For `$0` testing without a DeepSeek key (local Ollama, free OpenRouter models, or Google Colab T4 GPU), see [docs/testing-providers.md](docs/testing-providers.md).
 
 ---
 
-## 6. Architecture & State Flow
+## 5. Architecture & State Flow
 
 ```mermaid
 flowchart TD
@@ -174,7 +126,7 @@ See [docs/architecture.md](docs/architecture.md) for full module contracts and [
 
 ---
 
-## 7. Security Policy, Budgets & Error Codes
+## 6. Security Policy, Budgets & Error Codes
 
 See [docs/security.md](docs/security.md) for the complete threat model. Key boundaries:
 
@@ -185,15 +137,15 @@ See [docs/security.md](docs/security.md) for the complete threat model. Key boun
 
 ---
 
-## 8. Verification, Packaging & Delivery Status
+## 7. Verification, Packaging & Delivery Status
 
 - **Offline Test Suite & Coverage (verified on Windows 11 x64, Python 3.11.5):**
   - `.\.venv\Scripts\python.exe -m ruff check .` -> `All checks passed!` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `55 files already formatted` (exit `0`)
-  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`190 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`__init__.py` 100%, `errors.py` 100%, `models.py` 98%, `plantuml.py` 93%, `preprocess.py` 93%, `budget.py` 91%, `context.py` 90%, `report.py` 90%, `verify.py` 90%, `llm.py` 89%, `registry.py` 89%, `plan.py` 87%, `__main__.py` 86%, `engine.py` 86%, `workspace.py` 86%, `coerce.py` 85%, `file_tools.py` 85%, `cli.py` 82%, `events.py` 82%, `config.py` 81%, `feedback.py` 80%, `resources.py` 73%, `runner.py` 72%, `gui.py` 68%).
+  - `.\.venv\Scripts\python.exe -m ruff format --check .` -> `56 files already formatted` (exit `0`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=agent_app --cov-branch --cov-report=term-missing` -> **`191 passed, 1 skipped`** (Windows symlink test skipped without elevated privileges), **84% overall branch+statement coverage** (`__init__.py` 100%, `errors.py` 100%, `models.py` 98%, `plantuml.py` 93%, `preprocess.py` 93%, `budget.py` 91%, `context.py` 90%, `report.py` 90%, `llm.py` 89%, `registry.py` 89%, `verify.py` 89%, `plan.py` 87%, `__main__.py` 86%, `engine.py` 86%, `workspace.py` 86%, `coerce.py` 85%, `file_tools.py` 85%, `cli.py` 82%, `events.py` 82%, `config.py` 81%, `feedback.py` 80%, `resources.py` 73%, `runner.py` 70%, `gui.py` 68%).
 - **Windows Build & Smoke Test:**
-  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,879,766` bytes, SHA256 `21657D305FADA8A3E5982C4A89321F2384481C7F525EBCDCE1DEFA82C3EF63EB`, verified zero bundled `_pytest` modules).
-  - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.2.4", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
-- **CI Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) and [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) pinned to exact commit SHAs.
+  - `.\scripts\build.ps1` -> built `dist\ArchitectureCodeAgent.exe` (`21,880,793` bytes, SHA256 `0D7002C3150F05B3D2125DA7404F4125BDC96FDE82B7968F09C4BD2EAE3E0408`, verified zero bundled `_pytest` modules).
+  - `.\scripts\smoke.ps1` -> exit `0`, `{"ok": true, "version": "0.2.5", "checks": {"tk_version": "8.6", "resources": "ok", "dpapi": "ok", "preprocess": "ok"}}`.
+- **CI Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) (`ubuntu-latest` + `windows-latest`) and [.github/workflows/windows-build.yml](.github/workflows/windows-build.yml) pinned to exact commit SHAs.
 - **Fallback Status:** Not used; the primary Windows onefile desktop `.exe` built and passed self-test.
-- **Demo & Acceptance:** See [docs/demo.md](docs/demo.md) and [docs/acceptance.md](docs/acceptance.md).
+- **Demo, Testing Providers & Acceptance:** See [docs/demo.md](docs/demo.md), [docs/testing-providers.md](docs/testing-providers.md), and [docs/acceptance.md](docs/acceptance.md).

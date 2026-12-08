@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -21,11 +22,21 @@ def _run_self_test(report_path: Path) -> int:
     checks: dict[str, object] = {}
     ok = True
     try:
-        # 1. Tk init & withdraw
-        root = tk.Tk()
-        root.withdraw()
-        checks["tk_version"] = str(tk.TkVersion)
-        root.destroy()
+        # 1. Tk init & withdraw (allow headless skip only on non-Windows CI runners)
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            checks["tk_version"] = str(tk.TkVersion)
+            root.destroy()
+        except tk.TclError:
+            if (
+                sys.platform != "win32"
+                and not os.environ.get("DISPLAY")
+                and not os.environ.get("WAYLAND_DISPLAY")
+            ):
+                checks["tk_version"] = "skipped_headless"
+            else:
+                raise
 
         # 2. Prompts & Draft 2020-12 schemas
         for name in ("plan", "generate", "verify"):

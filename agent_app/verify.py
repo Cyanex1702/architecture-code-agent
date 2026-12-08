@@ -28,6 +28,35 @@ def _parse_test_count(recipe: str, stdout_tail: str, stderr_tail: str) -> int | 
     return None
 
 
+_README_HEADING_RE = re.compile(r"^\s*#{1,6}\s+\S+", re.MULTILINE)
+_README_RUN_WORD_RE = re.compile(r"\b(?:run|running|start|usage|serve|launch)\b", re.IGNORECASE)
+_README_TEST_WORD_RE = re.compile(
+    r"\b(?:test|tests|testing|pytest|vitest|jest|unittest)\b", re.IGNORECASE
+)
+_README_COMMAND_RE = re.compile(
+    r"```|`[^`\n]+`|(?:^|\s)(?:python3?|py\s+-3|pytest|npm\s+|npx\s+|node\s+|uvicorn|flask|"
+    r"gunicorn|docker\s+|cargo\s+|go\s+(?:run|test)|mvn\s+|gradle\s+|\./|\.\\)"
+    r"|^\s*(?:run|test)\s*:\s*\S+",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _is_complete_readme(text: str) -> bool:
+    """Require a Markdown heading, >=3 lines, whole-word run/test guidance, and commands."""
+    non_empty_lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(non_empty_lines) < 3:
+        return False
+    if not _README_HEADING_RE.search(text):
+        return False
+    if not _README_RUN_WORD_RE.search(text):
+        return False
+    if not _README_TEST_WORD_RE.search(text):
+        return False
+    if not _README_COMMAND_RE.search(text):
+        return False
+    return True
+
+
 def _has_real_assertions(path: Path, text: str) -> bool:
     low = path.name.lower()
     if low.endswith(".py"):
@@ -82,13 +111,16 @@ def check_artifacts(workspace: Workspace, plan: Json) -> list[Json]:
         text = raw.decode("utf-8", errors="replace")
 
         if rel == "README.md":
-            low = text.lower()
-            if "run" not in low or "test" not in low:
+            if not _is_complete_readme(text):
                 issues.append(
                     {
                         "code": "INCOMPLETE_README",
                         "path": rel,
-                        "message": "README.md must include both run and test instructions.",
+                        "message": (
+                            "README.md must have a Markdown heading, at least 3 non-empty "
+                            "lines, whole-word run and test guidance, and concrete runnable "
+                            "commands or code blocks."
+                        ),
                     }
                 )
         elif rel == manifest_path:

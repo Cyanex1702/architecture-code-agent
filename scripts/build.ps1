@@ -6,8 +6,14 @@ try {
     $venvDir = Join-Path $repoRoot '.venv-build'
     if (-not (Test-Path $venvDir)) {
         Write-Host 'Creating clean Python 3.11 build venv...'
-        & py -3.11 -m venv $venvDir
-        if ($LASTEXITCODE -ne 0) { throw "py -3.11 -m venv failed ($LASTEXITCODE)" }
+        $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+        if ($pyLauncher) {
+            & py -3.11 -m venv $venvDir
+        }
+        else {
+            & python -m venv $venvDir
+        }
+        if ($LASTEXITCODE -ne 0) { throw "venv creation failed ($LASTEXITCODE)" }
     }
 
     $py = Join-Path $venvDir 'Scripts\python.exe'
