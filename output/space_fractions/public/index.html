@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Space Fractions</title>
+  <style>
+    :root {
+      --bg: #070b18;
+      --bg-card: #10172b;
+      --bg-input: #17213d;
+      --border: #25345c;
+      --text: #eef3ff;
+      --muted: #98a9cc;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.14), transparent 40%),
+        radial-gradient(circle at 80% 10%, rgba(168, 85, 247, 0.12), transparent 35%),
+        radial-gradient(circle at 50% 90%, rgba(34, 197, 94, 0.08), transparent 45%),
+        var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 680px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: 0.02em;
+    }
+
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--accent);
+    }
+
+    .badge.paused { color: var(--warn); }
+    .badge.gameover { color: var(--bad); }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .briefing {
+      background: rgba(23, 33, 61, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 18px;
+      line-height: 1.5;
+      color: #d6e2ff;
+    }
+
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    input[type="text"],
+    input[type="password"] {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      color: var(--text);
+      font-size: 1rem;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: var(--accent);
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    button {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--text);
+      background: var(--bg-input);
+      transition: transform 0.05s ease, background 0.15s ease;
+    }
+
+    button:active {
+      transform: translateY(1px);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: #041322;
+      border-color: transparent;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    button.danger {
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+
+    .hud {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .stat {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      text-align: center;
+    }
+
+    .stat-label {
+      font-size: 0.75rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .stat-val {
+      font-size: 1.25rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .problem-box {
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 16px;
+      text-align: center;
+      margin-bottom: 14px;
+    }
+
+    .problem-type {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+
+    .problem-prompt {
+      font-size: 2.2rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .feedback {
+      min-height: 24px;
+      margin: 10px 0 4px;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+
+    .feedback.ok { color: var(--good); }
+    .feedback.err { color: var(--bad); }
+    .feedback.info { color: var(--warn); }
+
+    .history-section {
+      margin-top: 22px;
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+    }
+
+    .history-title {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin: 0 0 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .history-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 6px;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+
+    .history-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+
+    .pill-ok { color: var(--good); font-weight: 600; }
+    .pill-err { color: var(--bad); font-weight: 600; }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      color: var(--muted);
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div>
+        <h1>Space Fractions</h1>
+        <p class="subtitle">6th-Grade Fraction Navigation Training</p>
+      </div>
+      <span id="state-badge" class="badge">Menu</span>
+    </header>
+
+    <!-- Main Menu -->
+    <section id="menu-view">
+      <div class="briefing">
+        <strong>Mission Briefing:</strong> Solve fraction addition, subtraction, multiplication, and
+        division problems to fuel your starship. Enter simplified fractions like <code>3/4</code> or whole
+        numbers like <code>2</code> (equivalent fractions such as <code>6/8</code> are also accepted).
+        You start with <strong>3 shields (lives)</strong>.
+      </div>
+      <label for="token-input">Bearer Auth Token (OAuth2 stub default)</label>
+      <input id="token-input" type="text" value="stub-token-123" autocomplete="off" />
+      <p id="menu-error" class="feedback err"></p>
+      <div class="btn-row">
+        <button id="start-btn" class="primary" type="button">Start Mission</button>
+      </div>
+    </section>
+
+    <!-- Active Mission -->
+    <section id="play-view" class="hidden">
+      <div class="hud">
+        <div class="stat">
+          <div class="stat-label">Score</div>
+          <div id="hud-score" class="stat-val">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Streak</div>
+          <div id="hud-streak" class="stat-val">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Shields</div>
+          <div id="hud-lives" class="stat-val">3</div>
+        </div>
+      </div>
+
+      <div class="problem-box">
+        <div id="question-type" class="problem-type">Fraction Navigation</div>
+        <div id="question-prompt" class="problem-prompt">—</div>
+      </div>
+
+      <form id="answer-form">
+        <label for="answer-input">Your Answer (fraction e.g. <code>3/4</code> or integer e.g. <code>1</code>)</label>
+        <input id="answer-input" type="text" placeholder="3/4" autocomplete="off" />
+        <div id="play-feedback" class="feedback"></div>
+        <div class="btn-row">
+          <button id="submit-btn" class="primary" type="submit">Submit Answer</button>
+          <button id="pause-btn" type="button">Pause</button>
+          <button id="resume-btn" type="button" class="hidden">Resume</button>
+          <button id="end-btn" type="button" class="danger">End Mission</button>
+        </div>
+      </form>
+
+      <div class="history-section">
+        <h2 class="history-title">Recent Flight Log</h2>
+        <ul id="play-history" class="history-list"></ul>
+      </div>
+      <p id="game-id-label" class="mono"></p>
+    </section>
+
+    <!-- Mission Summary / Game Over -->
+    <section id="summary-view" class="hidden">
+      <div class="briefing">
+        <strong>Mission Complete:</strong> Review your fraction accuracy below and launch a new mission anytime.
+      </div>
+      <div class="hud">
+        <div class="stat">
+          <div class="stat-label">Final Score</div>
+          <div id="sum-score" class="stat-val">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Answered</div>
+          <div id="sum-count" class="stat-val">0</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Accuracy</div>
+          <div id="sum-accuracy" class="stat-val">0%</div>
+        </div>
+      </div>
+      <div class="history-section">
+        <h2 class="history-title">Mission Review</h2>
+        <ul id="summary-history" class="history-list"></ul>
+      </div>
+      <div class="btn-row">
+        <button id="play-again-btn" class="primary" type="button">Play Again</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      let currentGameId = null;
+
+      const stateBadge = document.getElementById('state-badge');
+      const menuView = document.getElementById('menu-view');
+      const playView = document.getElementById('play-view');
+      const summaryView = document.getElementById('summary-view');
+
+      const tokenInput = document.getElementById('token-input');
+      const menuError = document.getElementById('menu-error');
+      const startBtn = document.getElementById('start-btn');
+
+      const hudScore = document.getElementById('hud-score');
+      const hudStreak = document.getElementById('hud-streak');
+      const hudLives = document.getElementById('hud-lives');
+      const questionType = document.getElementById('question-type');
+      const questionPrompt = document.getElementById('question-prompt');
+      const answerForm = document.getElementById('answer-form');
+      const answerInput = document.getElementById('answer-input');
+      const playFeedback = document.getElementById('play-feedback');
+      const submitBtn = document.getElementById('submit-btn');
+      const pauseBtn = document.getElementById('pause-btn');
+      const resumeBtn = document.getElementById('resume-btn');
+      const endBtn = document.getElementById('end-btn');
+      const playHistory = document.getElementById('play-history');
+      const gameIdLabel = document.getElementById('game-id-label');
+
+      const sumScore = document.getElementById('sum-score');
+      const sumCount = document.getElementById('sum-count');
+      const sumAccuracy = document.getElementById('sum-accuracy');
+      const summaryHistory = document.getElementById('summary-history');
+      const playAgainBtn = document.getElementById('play-again-btn');
+
+      function authHeaders() {
+        const token = tokenInput.value.trim();
+        return {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + token,
+        };
+      }
+
+      async function api(path, options) {
+        const res = await fetch(path, Object.assign({ headers: authHeaders() }, options || {}));
+        const data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+          throw new Error(data.message || ('Request failed (' + res.status + ')'));
+        }
+        return data;
+      }
+
+      function renderHistory(listEl, history) {
+        listEl.innerHTML = '';
+        const items = (history || []).slice().reverse();
+        if (items.length === 0) {
+          const empty = document.createElement('li');
+          empty.className = 'history-item';
+          empty.textContent = 'No answers recorded yet.';
+          listEl.appendChild(empty);
+          return;
+        }
+        items.forEach(function (entry) {
+          const li = document.createElement('li');
+          li.className = 'history-item';
+
+          const left = document.createElement('span');
+          left.textContent = entry.prompt + '  ->  you answered ' + entry.submitted;
+
+          const right = document.createElement('span');
+          right.className = entry.correct ? 'pill-ok' : 'pill-err';
+          right.textContent = entry.correct
+            ? ('+' + entry.pointsAwarded + ' pts')
+            : ('Missed (expected ' + entry.expected + ')');
+
+          li.appendChild(left);
+          li.appendChild(right);
+          listEl.appendChild(li);
+        });
+      }
+
+      function updateView(game, feedbackText, feedbackKind) {
+        stateBadge.textContent = game.state;
+        stateBadge.className = 'badge ' + game.state.toLowerCase();
+
+        if (game.state === 'GameOver') {
+          menuView.classList.add('hidden');
+          playView.classList.add('hidden');
+          summaryView.classList.remove('hidden');
+
+          const history = game.history || [];
+          const correctCount = history.filter(function (h) { return h.correct; }).length;
+          const accuracy = history.length > 0 ? Math.round((correctCount / history.length) * 100) : 0;
+
+          sumScore.textContent = String(game.score);
+          sumCount.textContent = String(history.length);
+          sumAccuracy.textContent = accuracy + '%';
+          renderHistory(summaryHistory, history);
+          return;
+        }
+
+        menuView.classList.add('hidden');
+        summaryView.classList.add('hidden');
+        playView.classList.remove('hidden');
+
+        hudScore.textContent = String(game.score);
+        hudStreak.textContent = String(game.streak || 0);
+        hudLives.textContent = String(typeof game.lives === 'number' ? game.lives : 3);
+        gameIdLabel.textContent = 'Game ID: ' + game.id;
+
+        const isPaused = game.state === 'Paused';
+        submitBtn.disabled = isPaused;
+        answerInput.disabled = isPaused;
+        pauseBtn.classList.toggle('hidden', isPaused);
+        resumeBtn.classList.toggle('hidden', !isPaused);
+
+        if (game.currentQuestion) {
+          questionType.textContent = 'Operation: ' + game.currentQuestion.type;
+          questionPrompt.textContent = isPaused ? 'Mission Paused' : game.currentQuestion.prompt;
+        }
+
+        if (typeof feedbackText === 'string') {
+          playFeedback.textContent = feedbackText;
+          playFeedback.className = 'feedback ' + (feedbackKind || 'info');
+        }
+
+        renderHistory(playHistory, game.history);
+      }
+
+      async function startMission() {
+        menuError.textContent = '';
+        try {
+          const started = await api('/play', { method: 'GET' });
+          currentGameId = started.gameId;
+          const game = await api('/games/' + encodeURIComponent(currentGameId), { method: 'GET' });
+          playFeedback.textContent = '';
+          answerInput.value = '';
+          updateView(game);
+          answerInput.focus();
+        } catch (err) {
+          menuError.textContent = err.message;
+        }
+      }
+
+      startBtn.addEventListener('click', startMission);
+      playAgainBtn.addEventListener('click', startMission);
+
+      answerForm.addEventListener('submit', async function (evt) {
+        evt.preventDefault();
+        if (!currentGameId) return;
+        const val = answerInput.value.trim();
+        if (!val) {
+          playFeedback.textContent = 'Enter a fraction like 3/4 or a whole number.';
+          playFeedback.className = 'feedback err';
+          return;
+        }
+        try {
+          const res = await api('/games/' + encodeURIComponent(currentGameId) + '/answer', {
+            method: 'POST',
+            body: JSON.stringify({ answer: val }),
+          });
+          answerInput.value = '';
+          const msg = res.correct
+            ? ('Correct! +' + res.pointsAwarded + ' points.')
+            : ('Incorrect — expected ' + res.expected + '.');
+          updateView(res.game, msg, res.correct ? 'ok' : 'err');
+          if (res.game.state === 'Playing') {
+            answerInput.focus();
+          }
+        } catch (err) {
+          playFeedback.textContent = err.message;
+          playFeedback.className = 'feedback err';
+        }
+      });
+
+      pauseBtn.addEventListener('click', async function () {
+        if (!currentGameId) return;
+        try {
+          const res = await api('/games/' + encodeURIComponent(currentGameId) + '/pause', {
+            method: 'POST',
+          });
+          updateView(res.game, 'Game paused.', 'info');
+        } catch (err) {
+          playFeedback.textContent = err.message;
+          playFeedback.className = 'feedback err';
+        }
+      });
+
+      resumeBtn.addEventListener('click', async function () {
+        if (!currentGameId) return;
+        try {
+          const res = await api('/games/' + encodeURIComponent(currentGameId) + '/resume', {
+            method: 'POST',
+          });
+          updateView(res.game, 'Mission resumed.', 'info');
+          answerInput.focus();
+        } catch (err) {
+          playFeedback.textContent = err.message;
+          playFeedback.className = 'feedback err';
+        }
+      });
+
+      endBtn.addEventListener('click', async function () {
+        if (!currentGameId) return;
+        try {
+          const res = await api('/games/' + encodeURIComponent(currentGameId) + '/end', {
+            method: 'POST',
+          });
+          updateView(res.game);
+        } catch (err) {
+          playFeedback.textContent = err.message;
+          playFeedback.className = 'feedback err';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

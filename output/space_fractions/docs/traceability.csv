@@ -1,0 +1,5 @@
+Requirement,ID,Status,Implemented in,Tested by,Notes
+FR-1,FR-1,implemented,src/app.js; src/game.js; public/index.html; openapi.yaml,T-FR-1,Playable browser UI at / + GET /play + /games/:id + /answer + /pause + /resume + /end; OAuth2-stub auth enforced
+NFR-1,NFR-1,implemented,src/game.js; src/app.js; internal.proto,T-NFR-1,State machine Playing->Paused->Playing->GameOver; 6th-grade fraction generator + equivalent-fraction grading
+ASR-1,ASR-1,implemented,src/persistence.js; sql/game_ddl.sql; k8s/spacefractions-deployment.yaml,T-ASR-1,Atomic unique-temp file store + K8s PVC + writable Docker /data; PostgreSQL deferred; question_ddl.sql missing, game_ddl.sql substitutes
+ASR-2,ASR-2,partial,src/auth.js; src/app.js,T-ASR-2,Bearer-stub auth middleware; full OAuth2, pen testing, vuln scanning deferred

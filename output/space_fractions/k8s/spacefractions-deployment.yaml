@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spacefractions-data-pvc
+  labels:
+    app: spacefractions-game
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spacefractions-game
+  labels:
+    app: spacefractions-game
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spacefractions-game
+  template:
+    metadata:
+      labels:
+        app: spacefractions-game
+    spec:
+      containers:
+        - name: spacefractions-game
+          image: spacefractions-game:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: GAME_STORE_DIR
+              value: "/data"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          volumeMounts:
+            - name: game-store
+              mountPath: /data
+      volumes:
+        - name: game-store
+          persistentVolumeClaim:
+            claimName: spacefractions-data-pvc

@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package spacefractions;
+
+// Internal gRPC contract for the Space Fractions game service.
+// Implements NFR-1: Ensures the game responds quickly to user input.
+// See documentation lines 34 and 306; views OBS-003.
+
+service GameService {
+  // Play a round of the game.
+  rpc Play(PlayRequest) returns (PlayResponse);
+}
+
+message PlayRequest {
+  string game_id = 1;
+  bool correct = 2;
+  int32 points = 3;
+}
+
+message PlayResponse {
+  string game_id = 1;
+  string state = 2;
+  int32 score = 3;
+  bool correct = 4;
+  string updated_at = 5;
+}
