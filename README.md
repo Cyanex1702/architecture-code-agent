@@ -10,6 +10,8 @@ A Windows desktop coding agent that turns architectural Markdown and PlantUML do
 
 ## 1. Quick Start (Windows Executable)
 
+- **Source Repository:** [https://github.com/Cyanex1702/architecture-code-agent](https://github.com/Cyanex1702/architecture-code-agent)
+
 1. Download or build `dist\ArchitectureCodeAgent.exe` (Windows 10/11 x64; no Python installation required to launch the desktop GUI and generate code).
    - **Latest verified build:** `21,879,766` bytes
    - **SHA256:** `21657D305FADA8A3E5982C4A89321F2384481C7F525EBCDCE1DEFA82C3EF63EB`
