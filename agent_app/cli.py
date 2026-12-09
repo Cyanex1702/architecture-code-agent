@@ -19,6 +19,7 @@ from .config import (
     LOOP_CAP_SCALE_ENV_VAR,
     PROVIDER_ENV_VAR,
     REQUIRED_MODEL,
+    TARGET_MODE_ENV_VAR,
     format_terminal_status,
     is_official_submission_run,
     load_settings,
@@ -34,6 +35,7 @@ from .models import (
     OLLAMA_DUMMY_KEY,
     PROVIDER_PRESETS,
     VALID_PROVIDERS,
+    VALID_TARGET_MODES,
     ApprovalRequest,
     RunEvent,
     RunRequest,
@@ -138,6 +140,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "(default: 1.0 for deepseek, 3.0 for other providers; env: AGENT_LOOP_CAP_SCALE)."
         ),
     )
+    p_run.add_argument(
+        "--target-mode",
+        choices=list(VALID_TARGET_MODES),
+        default=None,
+        help=(
+            "Application form-factor target: 'desktop' (default, standalone native GUI app "
+            "without a web server) or 'auto' (follow architecture document prose; "
+            "env: AGENT_TARGET_MODE)."
+        ),
+    )
 
     return parser.parse_args(argv)
 
@@ -227,6 +239,13 @@ def _apply_overrides(base: Settings, args: argparse.Namespace) -> Settings:
             ) from exc
     elif provider != base.provider:
         updates["loop_cap_scale"] = 1.0 if provider == "deepseek" else 3.0
+
+    cli_target = getattr(args, "target_mode", None)
+    env_target = os.environ.get(TARGET_MODE_ENV_VAR, "").strip() or None
+    if cli_target is not None:
+        updates["target_mode"] = cli_target
+    elif env_target is not None:
+        updates["target_mode"] = env_target
 
     merged = replace(base, **updates)
     validate_settings(merged)

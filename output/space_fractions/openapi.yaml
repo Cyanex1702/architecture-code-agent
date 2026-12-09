@@ -1,220 +1,31 @@
 openapi: 3.0.3
 info:
-  title: Space Fractions Game API
+  title: Space Fractions Logical Service Contract (Desktop Boundary)
   version: 1.0.0
   description: |
-    External REST API contract for the Space Fractions game service.
-    Implements FR-1: Allows users to play the game via GET /play.
-servers:
-  - url: http://localhost:3000
-    description: Local development server
+    Preserved specification artifact A-001 (Architecture_Documentation.md Section L, FR-1).
+    Per course desktop delivery requirement (DEC-1), Space Fractions runs as a standalone
+    native Tkinter desktop application without an HTTP web server; these operations map
+    directly to in-process GameComponent methods (Game.play, Game.submit_answer, Game.view_score).
 paths:
-  /health:
-    get:
-      summary: Service health check
-      operationId: getHealth
-      responses:
-        '200':
-          description: Service is healthy.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    type: string
-                    example: ok
   /play:
     get:
-      summary: Start a new game
+      summary: Start a Space Fractions game session (mapped in-process to User.play_game / Game.play)
       operationId: playGame
-      description: |
-        Creates a new game in the Playing state and returns its gameId.
-        Requires OAuth2-stub bearer authentication (ASR-2).
-      security:
-        - bearerAuth: []
       responses:
         '200':
-          description: A new game was created.
+          description: Game session started in Playing state.
           content:
             application/json:
               schema:
                 type: object
-                required:
-                  - gameId
+                required: [gameId, state, score]
                 properties:
                   gameId:
                     type: string
                     format: uuid
-                    example: "550e8400-e29b-41d4-a716-446655440000"
-        '401':
-          description: Unauthorized - missing or invalid bearer token.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '404':
-          description: Route not found.
-        '500':
-          description: Internal server error.
-  /games/{id}:
-    get:
-      summary: Fetch current public game state
-      operationId: getGame
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/GameId'
-      responses:
-        '200':
-          description: Current game state and active fraction question (answer key omitted).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PublicGame'
-        '401':
-          description: Unauthorized.
-        '404':
-          description: Game not found.
-  /games/{id}/answer:
-    post:
-      summary: Submit an answer to the active fraction question
-      operationId: submitGameAnswer
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/GameId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              oneOf:
-                - type: object
-                  required: [answer]
-                  properties:
-                    answer:
-                      type: string
-                      example: "3/4"
-                - type: object
-                  required: [correct]
-                  properties:
-                    correct:
-                      type: boolean
-                    points:
-                      type: number
-      responses:
-        '200':
-          description: Graded answer result and updated game state.
-        '400':
-          description: Invalid fraction format.
-        '401':
-          description: Unauthorized.
-        '404':
-          description: Game not found.
-        '409':
-          description: Game is not in Playing state.
-  /games/{id}/pause:
-    post:
-      summary: Pause a Playing game
-      operationId: pauseGame
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/GameId'
-      responses:
-        '200':
-          description: Game transitioned to Paused.
-        '409':
-          description: Invalid state transition.
-  /games/{id}/resume:
-    post:
-      summary: Resume a Paused game
-      operationId: resumeGame
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/GameId'
-      responses:
-        '200':
-          description: Game transitioned to Playing.
-        '409':
-          description: Invalid state transition.
-  /games/{id}/end:
-    post:
-      summary: End a Playing game
-      operationId: endGame
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: '#/components/parameters/GameId'
-      responses:
-        '200':
-          description: Game transitioned to GameOver.
-        '409':
-          description: Invalid state transition.
-components:
-  parameters:
-    GameId:
-      name: id
-      in: path
-      required: true
-      schema:
-        type: string
-        format: uuid
-  schemas:
-    ErrorResponse:
-      type: object
-      required:
-        - error
-        - message
-      properties:
-        error:
-          type: string
-          example: unauthorized
-        message:
-          type: string
-          example: Missing bearer token
-    PublicGame:
-      type: object
-      required: [id, state, score, lives, streak, questionsAnswered, history]
-      properties:
-        id:
-          type: string
-          format: uuid
-        state:
-          type: string
-          enum: [Playing, Paused, GameOver]
-        score:
-          type: integer
-        lives:
-          type: integer
-        streak:
-          type: integer
-        questionsAnswered:
-          type: integer
-        currentQuestion:
-          type: object
-          nullable: true
-          properties:
-            id:
-              type: string
-            prompt:
-              type: string
-            type:
-              type: string
-            points:
-              type: integer
-        history:
-          type: array
-          items:
-            type: object
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-      description: |
-        OAuth2-stub bearer token. Valid stub token: stub-token-123.
-        Full OAuth2 provider is deferred (see DEC-3 / ASR-2 partial).
+                  state:
+                    type: string
+                    enum: [Playing, Paused, GameOver]
+                  score:
+                    type: integer

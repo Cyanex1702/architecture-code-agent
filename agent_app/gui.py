@@ -315,9 +315,16 @@ class AgentWindow:
         self._out_btn = ttk.Button(main, text="Browse...", command=self._browse_out)
         self._out_btn.grid(row=9, column=3, sticky="e", pady=3)
 
-        # Execution opt-in + notice
+        # Execution opt-in + target mode + notice
         opt_frame = ttk.Frame(main)
         opt_frame.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(4, 2))
+        self._desktop_target_var = tk.BooleanVar(value=(self._settings.target_mode == "desktop"))
+        self._desktop_target_chk = ttk.Checkbutton(
+            opt_frame,
+            text="Generate standalone desktop GUI application (instead of a web-based server)",
+            variable=self._desktop_target_var,
+        )
+        self._desktop_target_chk.pack(anchor="w")
         self._allow_exec_var = tk.BooleanVar(value=False)
         self._allow_exec_chk = ttk.Checkbutton(
             opt_frame,
@@ -393,6 +400,7 @@ class AgentWindow:
         if prov != "custom":
             self._base_url_entry.configure(state="readonly")
         self._model_var.set(self._settings.model)
+        self._desktop_target_var.set(self._settings.target_mode == "desktop")
         self._refresh_testing_warning()
 
     def _refresh_testing_warning(self) -> None:
@@ -434,7 +442,10 @@ class AgentWindow:
         prov = self._current_provider()
         burl = self._base_url_var.get().strip() if prov == "custom" else PROVIDER_PRESETS[prov]
         mdl = self._model_var.get().strip()
-        candidate = replace(self._settings, provider=prov, base_url=burl, model=mdl)
+        tmode = "desktop" if self._desktop_target_var.get() else "auto"
+        candidate = replace(
+            self._settings, provider=prov, base_url=burl, model=mdl, target_mode=tmode
+        )
         validate_settings(candidate)
         return candidate
 
@@ -513,6 +524,7 @@ class AgentWindow:
             self._views_btn,
             self._out_entry,
             self._out_btn,
+            self._desktop_target_chk,
             self._allow_exec_chk,
         ):
             widget.configure(state=state_idle)

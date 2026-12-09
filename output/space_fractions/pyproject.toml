@@ -1,0 +1,12 @@
+[project]
+name = "space-fractions-desktop"
+version = "1.0.0"
+description = "Standalone desktop Space Fractions 6th-grade fraction trainer (Tkinter + SQLite)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"

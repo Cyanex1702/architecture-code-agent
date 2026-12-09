@@ -1,98 +1,68 @@
-# Space Fractions Game Service
+# Space Fractions — Standalone Desktop Application
 
-A minimal Node.js/Express service implementing the Space Fractions game locally.
-This project satisfies the documented requirements FR-1, NFR-1, ASR-1, and ASR-2
-as a local MVP (PostgreSQL, full OAuth2, and penetration testing are deferred).
+A **native Python 3.11 Tkinter desktop learning game** (not a web server or browser app) teaching sixth-grade fraction addition, subtraction, multiplication, division, and simplification, built from `examples/space_fractions/{Architecture_Documentation.md,Architecture_View.md}` per the course desktop-application specification.
 
-## Requirements coverage
+## Generation & Provenance Note
 
-| ID | Title | Status | Notes |
-|----|-------|--------|-------|
-| FR-1 | Play game | implemented | `GET /play` returns `{ gameId }` |
-| NFR-1 | Performance | implemented | Game state machine + scoring, `internal.proto` contract |
-| ASR-1 | Data durability | implemented | Durable JSON file store (`src/persistence.js`) |
-| ASR-2 | Security | partial | OAuth2-stub bearer auth middleware; pen testing/vuln scanning deferred |
+- **Form Factor:** Standalone local desktop GUI (`tkinter` + `sqlite3`, zero HTTP/Express/browser dependencies).
+- **Provenance:** Reference desktop implementation authored directly against the preprocessed Space Fractions specification (`architecture.json` + 13 PlantUML views + instructor desktop requirement), without OpenRouter or post-generation web scaffolding. Because no funded `DEEPSEEK_API_KEY` balance was available (`HTTP 402 Insufficient Balance`), no paid `deepseek-v4-pro` `RUN_REPORT.md` is claimed here; meanwhile, the parent `ArchitectureCodeAgent` (`target_mode="desktop"` default) is configured to target this same standalone desktop form factor when run with a funded key.
 
-## Prerequisites
+---
 
-- Node.js >= 18 (documented baseline 18–20 in DEC-1, tested on Node 24)
-- npm (bundled with Node)
+## Requirements & UML Coverage
 
-## Setup
+| ID | Category | Status | Desktop Implementation |
+|----|----------|--------|------------------------|
+| `FR-1` | Functional (`Play game`) | Implemented | Native Tkinter window (`app.py`, `space_fractions/desktop_gui.py`) with animated starfield Intro Briefing, Main Menu (`Play Game`, `View Score`, `View Help`, `Admin: Update Questions`), multiple-choice + equivalent-fraction input, `Playing <-> Paused -> GameOver` state machine, and Ending Debriefing scene |
+| `NFR-1` | Performance | Implemented | In-process `fractions.Fraction` solver & `Game` state machine (<1 ms per answer; verified sub-50 ms across 500 evaluations) |
+| `ASR-1` | Data Durability | Implemented | Embedded `SQLiteStore` (`WAL` mode, `space_fractions/persistence.py`) persisting curriculum questions, active game sessions, and high scores across restarts (`sql/game_ddl.sql`, `sql/question_ddl.sql`) |
+| `ASR-2` | Security | Partial | Salted `PBKDF2-HMAC-SHA256` (`120,000` iterations) `Admin` authentication (`space_fractions/auth.py`) protecting curriculum updates; cloud OAuth2/Istio/pen-testing deferred (see `docs/architecture-decisions.md`) |
 
-```bash
-npm install
+---
+
+## Prerequisites & Setup
+
+Requires Python 3.11+ (uses only Python standard library at runtime; `pytest` is used for automated tests):
+
+```powershell
+python -m pip install -r requirements.txt
 ```
 
-## Run
+## Run (Desktop Window)
 
-### Locally
-
-```bash
-npm start
-# or: node src/app.js
+```powershell
+python app.py
 ```
 
-Open `http://localhost:3000/` in a browser to play the **Space Fractions** web UI (Main Menu -> Active Mission -> Summary), or call the JSON API directly (`PORT` configurable via env).
-
-### With Docker
-
-```bash
-docker build -t spacefractions-game .
-docker run -p 3000:3000 spacefractions-game
-```
-
-The container runs as non-root `node` with a pre-created writable `/data` directory (`GAME_STORE_DIR=/data`).
-
-## API & Gameplay
-
-- **Browser UI:** `GET /` serves `public/index.html` (start mission, solve 6th-grade fraction `+`, `-`, `×`, `÷` problems, pause/resume/end, review flight log). Equivalent fractions (e.g. `2/4` for `1/2`) are accepted; players start with 3 lives (shields).
-- **Health Check:** `GET /health` -> `200 { "status": "ok" }` (unauthenticated).
-- **Start Game (`GET /play`):** Requires `Authorization: Bearer stub-token-123`; returns `200 { "gameId": "<uuid>" }`.
-- **Fetch Game (`GET /games/:id`):** Returns public game state (`score`, `lives`, `streak`, `currentQuestion` without the answer key, and `history`).
-- **Submit Answer (`POST /games/:id/answer`):** Accepts `{ "answer": "3/4" }` (or boolean `{ "correct": true }`); returns `400` on malformed fractions and `409` if paused/over.
-- **State Controls:** `POST /games/:id/pause`, `POST /games/:id/resume`, `POST /games/:id/end` (invalid transitions return `409`).
+- **Default local demo Admin login** (for the **Admin: Update Questions** console): username `admin`, password `admin-space-2026` (override initial seed password via `SPACE_FRACTIONS_ADMIN_PASSWORD` or database path via `--db path/to/space_fractions.db`).
 
 ## Test
 
-```bash
-npm test
+```powershell
+python -m pytest
 ```
 
-Tests cover FR-1, NFR-1, ASR-1, and ASR-2 including error paths
-(missing/invalid auth, corrupt persistence file, invalid state transitions).
+---
 
-## Project layout
+## Project Layout
 
+```text
+app.py                              - Desktop application CLI/GUI entrypoint (`python app.py`)
+space_fractions/
+  desktop_gui.py                    - Tkinter desktop window (Intro, Menu, Play, Ending, Scores, Help, Admin)
+  game.py                           - GameComponent (`Game`, Playing/Paused/GameOver state machine, scoring)
+  questions.py                      - QuestionComponent (`Question`, fraction parser, 10-problem 6th-grade bank)
+  persistence.py                    - SQLite WAL repository & PBKDF2 password hashing (ASR-1, ASR-2)
+  auth.py                           - UserComponent (`User`) & AdminComponent (`Admin` auth guard)
+sql/{game_ddl.sql,question_ddl.sql} - Relational schemas (closing missing sql/question_ddl.sql reference)
+openapi.yaml / internal.proto       - Preserved Section L logical interface contracts
+k8s/spacefractions-deployment.yaml  - Preserved Section L container manifest
+docs/traceability.csv               - Full FR-1, NFR-1, ASR-1, ASR-2 traceability matrix
+docs/architecture-decisions.md      - DEC-1..DEC-5 (desktop adaptation, SQLite, PBKDF2, CONFLICTING_SLO)
+tests/test_space_fractions.py       - Unit, persistence, security, performance, and desktop GUI tests
 ```
-src/app.js          - Express app, static UI, health, /play, and /games/:id/* endpoints
-src/game.js         - Game state machine, 6th-grade fraction generator, equivalent-fraction grading
-src/persistence.js  - Atomic unique-temp JSON file store (ASR-1) with dynamic env paths
-src/auth.js         - OAuth2-stub bearer auth middleware (ASR-2 partial)
-public/index.html   - Self-contained Space Fractions browser UI (Menu / Mission / Summary)
-openapi.yaml        - External REST API contract (artifact A-001, FR-1)
-internal.proto      - Internal gRPC GameService.Play contract (artifact A-002, NFR-1)
-sql/game_ddl.sql    - Games table DDL (artifact A-003, ASR-1)
-k8s/...             - Kubernetes Deployment + PersistentVolumeClaim + health probes (ASR-1)
-tests/test_app.js   - Isolated unit & HTTP integration tests for all requirements and error paths
-docs/traceability.csv - Requirement traceability matrix
-docs/architecture-decisions.md - Architecture decisions log
-```
 
-## Architecture decisions
+## Limitations & Deferred Cloud Items
 
-See `docs/architecture-decisions.md` for DEC-1 through DEC-5, including the
-CONFLICTING_SLO, the file-store-for-PostgreSQL substitution, and the ASR-2
-partial implementation.
-
-## Limitations
-
-- PostgreSQL 14–15 is the documented production target (ASR-1); the local MVP
-  uses a file-based durable JSON store. Migration path documented in DEC-2.
-- Full OAuth2 provider is not implemented; a bearer-stub middleware is used
-  instead (ASR-2 partial). Penetration testing and vulnerability scanning are
-  deferred to CI/production (DEC-3).
-- The SLO states 99.99% uptime vs 1% error budget (CONFLICTING_SLO); both
-  values are preserved and flagged for stakeholder resolution (DEC-5).
-- `sql/question_ddl.sql` is referenced but missing; `sql/game_ddl.sql`
-  substitutes (DEC-2).
+- External PostgreSQL, Redis, RabbitMQ, Elasticsearch, Kubernetes service mesh, and OAuth2 provider from the cloud prose are intentionally adapted/deferred in favor of a self-contained local desktop application (`DEC-1`..`DEC-3`).
+- `CONFLICTING_SLO` (`99.99%` uptime vs `1%` error budget in Section G) is preserved verbatim and flagged in `DEC-5`.

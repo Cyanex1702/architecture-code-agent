@@ -704,6 +704,27 @@ class AgentEngine:
             }
             arch_idx = _architecture_index(arch)
             avail_recipes = runner.available_recipes()
+            delivery_target = (
+                "MANDATORY TARGET FORM FACTOR — STANDALONE DESKTOP APPLICATION (NOT WEB-BASED): "
+                "Deliver a native local DESKTOP GUI application (prefer Python 3.11 "
+                "standard-library tkinter + sqlite3 with pytest unit tests so PY_INSTALL and "
+                "PY_TEST execute offline with zero external servers). Even if the source "
+                "architecture prose mentions web browsers, HTML, REST/Express, or cloud "
+                "services, implement the user interface as a standalone desktop tkinter window "
+                "(intro/menu view, interactive gameplay/workflow views, score/history view, "
+                "pause/resume, and credential-protected admin/question editor) backed by local "
+                "durable storage (sqlite3 or atomic JSON), and document this desktop adaptation "
+                "from the web/cloud prose in docs/architecture-decisions.md. Keep all domain, "
+                "state-machine, auth, and persistence logic in headless-importable Python "
+                "modules separate from root.mainloop() so automated pytest tests run fast and "
+                "never block on an interactive GUI window. Do NOT build a localhost web server "
+                "or browser UI."
+                if request.settings.target_mode == "desktop"
+                else (
+                    "Implement the target application form factor as described in the "
+                    "architecture documents."
+                )
+            )
 
             # PLAN phase
             phase_timeline.append(
@@ -714,6 +735,7 @@ class AgentEngine:
                 load_plan_prompt(request.settings.provider),
                 {
                     "phase": Phase.PLAN.value,
+                    "delivery_target": delivery_target,
                     "architecture_index": arch_idx,
                     "plan": plan_store.get(),
                     "limits": limits_summary,
@@ -732,6 +754,7 @@ class AgentEngine:
                 load_generate_prompt(request.settings.provider),
                 {
                     "phase": Phase.GENERATE.value,
+                    "delivery_target": delivery_target,
                     "architecture_index": arch_idx,
                     "plan": plan_store.get(),
                     "limits": limits_summary,
@@ -750,6 +773,7 @@ class AgentEngine:
                 load_prompt("verify"),
                 {
                     "phase": Phase.VERIFY.value,
+                    "delivery_target": delivery_target,
                     "architecture_index": arch_idx,
                     "plan": plan_store.get(),
                     "limits": limits_summary,
@@ -818,6 +842,7 @@ class AgentEngine:
                 "base_url": clean_url,
                 "model": request.settings.model,
                 "official_submission_run": official,
+                "target_mode": request.settings.target_mode,
                 "max_calls": request.settings.max_calls,
                 "max_tools": request.settings.max_tools,
                 "max_seconds": request.settings.max_seconds,

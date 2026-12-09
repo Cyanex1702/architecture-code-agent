@@ -237,3 +237,62 @@ def test_cli_loop_cap_scale_flag_and_env_validation(
         key_resolver=lambda: "sk-12345678",
     )
     assert rc_bad_cli == 2
+
+
+def test_target_mode_defaults_to_desktop_and_cli_override(
+    tmp_path: Path,
+    tiny_fixture_paths: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc_p, view_p = tiny_fixture_paths
+    from agent_app.models import Settings
+
+    monkeypatch.setattr("agent_app.cli.load_settings", lambda: Settings())
+    seen_targets: list[str] = []
+
+    class FakeEngine:
+        def run(self, req: RunRequest, _key: str, _cancel: object) -> RunResult:
+            seen_targets.append(req.settings.target_mode)
+            return RunResult(
+                status=RunStatus.SUCCESS,
+                root=tmp_path,
+                reason="ok",
+                usage=Usage(1, 1, 0),
+                estimated_cost_usd=Decimal("0.0001"),
+            )
+
+    rc1 = main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path),
+            "--accept-remote-processing",
+        ],
+        engine_factory=lambda: FakeEngine(),
+        key_resolver=lambda: "sk-12345678",
+    )
+    assert rc1 == 0
+    assert seen_targets[-1] == "desktop"
+
+    rc2 = main(
+        [
+            "run",
+            "--doc",
+            str(doc_p),
+            "--views",
+            str(view_p),
+            "--out",
+            str(tmp_path),
+            "--accept-remote-processing",
+            "--target-mode",
+            "auto",
+        ],
+        engine_factory=lambda: FakeEngine(),
+        key_resolver=lambda: "sk-12345678",
+    )
+    assert rc2 == 0
+    assert seen_targets[-1] == "auto"

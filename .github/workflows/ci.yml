@@ -31,3 +31,6 @@ jobs:
           python -m ruff format --check .
       - name: Test with coverage
         run: python -m pytest --cov=agent_app --cov-branch --cov-report=term-missing
+      - name: Test Space Fractions desktop sample
+        working-directory: output/space_fractions
+        run: python -m pytest -v

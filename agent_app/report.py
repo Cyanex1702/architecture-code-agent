@@ -86,6 +86,7 @@ def write_report(
         )
     status_display = format_terminal_status(status.value, prov, mdl, official=official)
 
+    tmode = str((settings_summary or {}).get("target_mode") or "desktop")
     lines: list[str] = [
         "# Architecture Code Agent Run Report",
         "",
@@ -96,6 +97,7 @@ def write_report(
         f"- **Provider:** `{scrub.clean_str(prov)}`",
         f"- **Base URL:** `{scrub.clean_str(clean_url)}`",
         f"- **Model:** `{scrub.clean_str(mdl)}`",
+        f"- **Target Mode:** `{scrub.clean_str(tmode)}`",
         f"- official_submission_run: {'true' if official else 'false'}",
     ]
     if settings_summary:

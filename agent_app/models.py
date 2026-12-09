@@ -40,6 +40,7 @@ DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 VALID_PROVIDERS = ("deepseek", "ollama", "openrouter", "custom")
+VALID_TARGET_MODES = ("desktop", "auto")
 PROVIDER_PRESETS: dict[str, str] = {
     "deepseek": DEEPSEEK_BASE_URL,
     "ollama": OLLAMA_BASE_URL,
@@ -64,10 +65,13 @@ class Settings:
     provider: str = "deepseek"
     base_url: str = _UNSET_STR
     loop_cap_scale: float = _UNSET_FLOAT
+    target_mode: str = "desktop"
 
     def __post_init__(self) -> None:
         if not self.provider:
             self.provider = "deepseek"
+        if not self.target_mode:
+            self.target_mode = "desktop"
         if self.base_url is _UNSET_STR:
             self.base_url = PROVIDER_PRESETS.get(self.provider, "")
         if self.model is _UNSET_STR:

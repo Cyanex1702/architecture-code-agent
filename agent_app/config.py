@@ -19,6 +19,7 @@ from .models import (
     OLLAMA_DUMMY_KEY,
     PROVIDER_PRESETS,
     VALID_PROVIDERS,
+    VALID_TARGET_MODES,
     Settings,
 )
 
@@ -31,6 +32,7 @@ GENERIC_KEY_ENV_VAR = "AGENT_API_KEY"
 PROVIDER_ENV_VAR = "AGENT_PROVIDER"
 BASE_URL_ENV_VAR = "AGENT_BASE_URL"
 LOOP_CAP_SCALE_ENV_VAR = "AGENT_LOOP_CAP_SCALE"
+TARGET_MODE_ENV_VAR = "AGENT_TARGET_MODE"
 REQUIRED_MODEL = "deepseek-v4-pro"
 DPAPI_DESCRIPTION = "ArchitectureCodeAgent-API-Key"
 _LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -285,6 +287,12 @@ def validate_settings(settings: Settings) -> None:
     if not math.isfinite(scale_f) or scale_f < 1.0 or scale_f > 10.0:
         raise InputError("SETTINGS_INVALID", "loop_cap_scale must be between 1.0 and 10.0.")
 
+    if not isinstance(settings.target_mode, str) or settings.target_mode not in VALID_TARGET_MODES:
+        raise InputError(
+            "SETTINGS_INVALID",
+            f"target_mode must be one of {', '.join(VALID_TARGET_MODES)}.",
+        )
+
 
 def _settings_to_dict(settings: Settings) -> dict[str, Any]:
     return {
@@ -300,6 +308,7 @@ def _settings_to_dict(settings: Settings) -> dict[str, Any]:
         "context_tokens": settings.context_tokens,
         "output_tokens": settings.output_tokens,
         "loop_cap_scale": float(settings.loop_cap_scale),
+        "target_mode": settings.target_mode,
     }
 
 
@@ -323,6 +332,10 @@ def _settings_from_dict(raw: dict[str, Any]) -> Settings:
     if isinstance(scale_raw, bool) or not isinstance(scale_raw, (int, float)):
         raise InputError("SETTINGS_INVALID", "Invalid loop_cap_scale in config.json.")
 
+    target_raw = raw.get("target_mode", "desktop")
+    if not isinstance(target_raw, str) or target_raw not in VALID_TARGET_MODES:
+        raise InputError("SETTINGS_INVALID", "Invalid target_mode in config.json.")
+
     parsed = Settings(
         provider=provider,
         base_url=raw.get("base_url", default_url),
@@ -335,6 +348,7 @@ def _settings_from_dict(raw: dict[str, Any]) -> Settings:
         context_tokens=raw.get("context_tokens", defaults.context_tokens),
         output_tokens=raw.get("output_tokens", defaults.output_tokens),
         loop_cap_scale=float(scale_raw),
+        target_mode=target_raw,
     )
     validate_settings(parsed)
     return parsed

@@ -1,96 +1,38 @@
-# Architecture Decisions Log
+# Architecture Decisions Log — Space Fractions (Desktop Application)
 
-Space Fractions game service. Decisions trace to the approved plan and the
-architecture documentation. Each decision lists its source references,
-alternative considered, impact, and implementation status.
+Each decision traces explicitly to `Architecture_Documentation.md`, `Architecture_View.md`, and the course desktop delivery specification.
 
-## DEC-1 — Stack: Node.js 18 + Express.js 4
+## DEC-1 — Standalone Python Tkinter Desktop Application Instead of Web Server
 
-**Decision:** Use Node.js 18 + Express.js 4 for the local MVP, per the
-documentation's recommended stack.
+- **Decision:** Deliver Space Fractions as a **standalone native desktop GUI application** using Python 3.11 standard-library `tkinter` (`app.py` / `space_fractions/desktop_gui.py`), with zero HTTP web server, zero browser UI, and zero `localhost` port binding.
+- **Source refs:** Course instructor specification (*"should be a desktop application instead of a web-based application"*), overriding the web/Express prose in `Architecture_Documentation.md` lines 7 and 52–53 while preserving all 13 PlantUML views in `Architecture_View.md`.
+- **Alternative:** Node.js + Express web server on `localhost:3000` with a browser frontend.
+- **Impact:** Launches directly as a native desktop window (`python app.py`) implementing the documented introductory scene, main menu (`Play Game`, `View Score`, `View Help`, `Admin: Update Questions`), fraction questions with multiple-choice options and equivalent-fraction input, `Playing <-> Paused -> GameOver` transitions, and ending feedback scene. Domain logic is decoupled from `root.mainloop()` so `pytest` verifies every requirement headlessly. Specification contract artifacts (`openapi.yaml`, `internal.proto`, `k8s/spacefractions-deployment.yaml`) are retained for Section L traceability.
 
-**Source refs:** documentation lines 52-53, 221.
+## DEC-2 — Embedded SQLite WAL Durability Instead of External PostgreSQL + Closing Missing `sql/question_ddl.sql`
 
-**Alternative:** Monolithic or serverless architecture (documentation section J).
+- **Decision:** Use embedded Python `sqlite3` in Write-Ahead Logging (`WAL`) mode (`space_fractions/persistence.py`) for durable local persistence (`ASR-1`), and supply both `sql/game_ddl.sql` and `sql/question_ddl.sql`.
+- **Source refs:** `Architecture_Documentation.md` lines 35, 55, 298–301, 307 (`MISSING_REFERENCED_FILE` on `sql/question_ddl.sql`).
+- **Alternative:** External PostgreSQL 14–15 server, Redis, RabbitMQ, and Elasticsearch.
+- **Impact:** Zero external server setup required on a student or grader desktop PC; game sessions, high scores, and admin-edited curriculum questions survive application restarts atomically, and corrupt database files raise a deterministic `CorruptDatabaseError`.
 
-**Impact:** Matches documented stack; simple to install and test locally with
-NODE_INSTALL / NODE_TEST recipes.
+## DEC-3 — Salted PBKDF2-HMAC-SHA256 Admin Guard (`ASR-2`) & Undocumented `AdminComponent`
 
-**Status:** Implemented. See `src/app.js`, `src/game.js`, `public/index.html`, `package.json`, `Dockerfile` (writable `/data` for non-root `node`).
+- **Decision:** Implement `Admin` (`AdminComponent`, `SequenceDiagram2`, `ComponentDiagram` `D-011`) with salted `hashlib.pbkdf2_hmac('sha256', ..., 120_000)` password verification in SQLite before permitting `Admin.update_questions(...)`.
+- **Source refs:** `Architecture_Documentation.md` lines 26, 59, 160; `Architecture_View.md` `UseCaseDiagram`, `ClassDiagram`, `SequenceDiagram2`, `ComponentDiagram` (`COMPONENT_UNDOCUMENTED` warning on `AdminComponent`).
+- **Alternative:** Unprotected question editing or external cloud OAuth2/Vault infrastructure.
+- **Impact:** Enforces real cryptographic credential verification locally without plaintext password storage; external OAuth2 identity provider, service mesh (Istio), and penetration/load testing suites remain deferred to distributed production deployments.
 
-## DEC-2 — Persistence: file-based durable JSON store instead of PostgreSQL
+## DEC-4 — Closing `ASR-2` Traceability Matrix Gap & Blank Test Matrix
 
-**Decision:** Use a file-based durable JSON store for ASR-1 locally instead of
-PostgreSQL 14-15.
+- **Decision:** Include `ASR-2` in `docs/traceability.csv` and map concrete `pytest` suites (`T-FR-1`, `T-NFR-1`, `T-ASR-1`, `T-ASR-2`) across `GameComponent`, `QuestionComponent`, `UserComponent`, and `AdminComponent`.
+- **Source refs:** `Architecture_Documentation.md` lines 26, 31–36 (`TRACEABILITY_GAP`), 191–198 (`BLANK_TEST_MATRIX`).
+- **Alternative:** Leave `ASR-2` and test cells blank as in the raw input document.
+- **Impact:** Full requirement-to-code-to-test traceability across all four explicit requirement IDs.
 
-**Source refs:** documentation lines 35, 55, 307.
+## DEC-5 — Preserving `CONFLICTING_SLO` (`99.99%` Uptime vs `1%` Error Budget)
 
-**Alternative:** PostgreSQL 14-15 (documented production target).
-
-**Impact:** PostgreSQL unavailable offline; file store is durable across
-restarts. `sql/game_ddl.sql` substitutes for the missing `sql/question_ddl.sql`
-(referenced_only at documentation lines 35 and 307). Documented as a deferral
-with a migration path to PostgreSQL.
-
-**Status:** Implemented (local). See `src/persistence.js`, `sql/game_ddl.sql`.
-PostgreSQL migration is deferred.
-
-## DEC-3 — Security: OAuth2-stub bearer auth; defer pen testing / vuln scanning
-
-**Decision:** Implement ASR-2 as an OAuth2-stub bearer-token middleware; defer
-penetration testing and vulnerability scanning.
-
-**Source refs:** documentation lines 26, 54, 59.
-
-**Alternative:** Full OAuth2 provider + pen testing tooling.
-
-**Impact:** Auth enforcement shape present and unit-testable; active security
-scanning deferred to CI/production.
-
-**Status:** Implemented (partial). See `src/auth.js`, `src/app.js`.
-`tests/test_app.js` covers missing/invalid/valid token paths.
-
-## DEC-4 — Traceability: include ASR-2 in docs/traceability.csv
-
-**Decision:** Include ASR-2 in `docs/traceability.csv`, closing the
-TRACEABILITY_GAP warning.
-
-**Source refs:** documentation line 26, 191-197.
-
-**Alternative:** Leave ASR-2 out of the matrix as documented.
-
-**Impact:** Traceability matrix now maps all four requirements (FR-1, NFR-1,
-ASR-1, ASR-2) and fills previously blank test cells.
-
-**Status:** Implemented. See `docs/traceability.csv`.
-
-## DEC-5 — SLO: document CONFLICTING_SLO without altering values
-
-**Decision:** Document the CONFLICTING_SLO (99.99% uptime vs 1% error budget)
-without altering either value.
-
-**Source refs:** documentation lines 180-181.
-
-**Alternative:** Pick one SLO value and silently drop the other.
-
-**Impact:** Preserves both stated values; flags the inconsistency for
-stakeholder resolution.
-
-**Status:** Documented. See `README.md` Limitations.
-
-## Requirement coverage summary
-
-| Requirement | Status   | Files                                  | Tests        |
-|-------------|----------|----------------------------------------|--------------|
-| FR-1        | implemented | src/app.js, src/game.js, openapi.yaml | T-FR-1       |
-| NFR-1       | implemented | src/game.js, internal.proto           | T-NFR-1      |
-| ASR-1       | implemented | src/persistence.js, sql/game_ddl.sql, k8s/... | T-ASR-1 |
-| ASR-2       | partial   | src/auth.js, src/app.js               | T-ASR-2      |
-
-## Deferred items
-
-- PostgreSQL 14-15 production target (ASR-1): file store substitutes locally.
-- Full OAuth2 provider (ASR-2): bearer-stub middleware used locally.
-- Penetration testing and vulnerability scanning (ASR-2): deferred to CI/prod.
-- `sql/question_ddl.sql`: missing/referenced_only; `sql/game_ddl.sql` substitutes.
-- CONFLICTING_SLO resolution: flagged to stakeholders.
+- **Decision:** Record both `99.99%` uptime (which implies a `0.01%` error budget) and the stated `1%` error budget without silently discarding either figure.
+- **Source refs:** `Architecture_Documentation.md` lines 180–181 (`CONFLICTING_SLO`).
+- **Alternative:** Arbitrarily delete one of the two numbers.
+- **Impact:** Preserves stakeholder auditability and flags the discrepancy explicitly for resolution if the desktop trainer is ever paired with a cloud telemetry backend.

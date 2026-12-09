@@ -1,18 +1,19 @@
--- DDL for the games table (artifact A-003, ASR-1).
---
--- This file substitutes for the missing sql/question_ddl.sql
--- (referenced_only at documentation lines 35 and 307).
--- PostgreSQL 14-15 is the documented production target; this DDL is the
--- local/substitute schema. The file-based store (src/persistence.js) is used
--- for the local MVP, with a migration path to PostgreSQL documented in DEC-2.
+-- DDL for persisted Space Fractions game sessions (Artifact A-003, ASR-1).
+-- Local desktop application uses SQLite WAL (space_fractions/persistence.py);
+-- this SQL schema documents the relational table contract and PostgreSQL migration target.
 
 CREATE TABLE IF NOT EXISTS games (
-    game_id UUID PRIMARY KEY,
-    state VARCHAR(20) NOT NULL DEFAULT 'Playing',
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('Playing', 'Paused', 'GameOver')),
     score INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    lives INTEGER NOT NULL DEFAULT 3,
+    streak INTEGER NOT NULL DEFAULT 0,
+    question_index INTEGER NOT NULL DEFAULT 0,
+    questions_json TEXT NOT NULL,
+    history_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_games_state ON games(state);
-CREATE INDEX IF NOT EXISTS idx_games_updated_at ON games(updated_at);
+CREATE INDEX IF NOT EXISTS idx_games_score ON games(score DESC, updated_at DESC);

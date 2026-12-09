@@ -3,6 +3,10 @@
 .venv-build/
 node_modules/
 output/**/data/
+output/**/*.db
+output/**/*.db-wal
+output/**/*.db-shm
+output/**/.pytest_cache/
 build/
 dist/
 *.exe

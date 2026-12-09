@@ -1,27 +1,22 @@
-FROM node:20-alpine
+FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install production dependencies deterministically from lockfile.
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY requirements.txt pyproject.toml ./
+RUN python -m pip install --no-cache-dir -r requirements.txt
 
-# Copy application source and static assets.
-COPY src ./src
-COPY public ./public
-COPY openapi.yaml ./openapi.yaml
-COPY internal.proto ./internal.proto
+COPY app.py README.md openapi.yaml internal.proto ./
+COPY space_fractions ./space_fractions
 COPY sql ./sql
 COPY k8s ./k8s
+COPY docs ./docs
+COPY tests ./tests
 
-# Persistent game-state directory (file-based store, ASR-1) writable by non-root node user.
-ENV GAME_STORE_DIR=/data
-ENV PORT=3000
+RUN mkdir -p /data && useradd -m appuser && chown -R appuser:appuser /data /app
+ENV SPACE_FRACTIONS_DB=/data/space_fractions.db
 
-RUN mkdir -p /data && chown -R node:node /data /app
+USER appuser
 
-EXPOSE 3000
-
-USER node
-
-CMD ["node", "src/app.js"]
+# Headless container default runs the automated verification suite;
+# on a desktop host run `python app.py` directly for the native Tkinter GUI.
+CMD ["python", "-m", "pytest"]
